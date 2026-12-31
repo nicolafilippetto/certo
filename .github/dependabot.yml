@@ -1,0 +1,23 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    # Attende qualche giorno prima di proporre versioni appena uscite.
+    # Le correzioni di sicurezza non aspettano.
+    cooldown:
+      default-days: 7
+    groups:
+      librerie:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      azioni:
+        patterns: ["*"]

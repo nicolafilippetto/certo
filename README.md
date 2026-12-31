@@ -89,6 +89,12 @@ cargo build --release
 cargo test
 ```
 
+## Security and license
+
+Dependencies and code are scanned automatically for known vulnerabilities. Found a problem? See [SECURITY.md](SECURITY.md).
+
+Certo is released under the [MIT license](LICENSE).
+
 ---
 
 <div align="center">
@@ -167,3 +173,9 @@ Certo tratta chiavi private, quindi lavora in locale e dice con precisione quand
 Serve Windows 10 o successivo a 64 bit. Al primo avvio Windows può mostrare un avviso di SmartScreen, perché il programma non ha un certificato commerciale per la firma del codice.
 
 **Non ancora supportati:** i keystore Java nel vecchio formato JKS e la creazione di nuove richieste (CSR).
+
+## Sicurezza e licenza
+
+Le dipendenze e il codice vengono controllati in automatico alla ricerca di vulnerabilità note. Hai trovato un problema? Leggi [SECURITY.md](SECURITY.md).
+
+Certo è distribuito con [licenza MIT](LICENSE).

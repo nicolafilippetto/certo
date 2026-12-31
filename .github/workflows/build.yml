@@ -35,7 +35,7 @@ jobs:
     env:
       CERTO_UPDATE_PUBKEY: ${{ needs.chiave.outputs.pubblica }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Test
         run: cargo test --locked
       - name: Compila
@@ -60,7 +60,7 @@ jobs:
           "{0:N1} MB" -f ((Get-Item $exe).Length / 1MB)
       - name: Licenze delle librerie incluse
         run: python tools/licenze.py THIRD-PARTY-LICENSES.txt
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: certo-windows
@@ -76,8 +76,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: certo-windows
           path: out

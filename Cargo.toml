@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.95"
 description = "Verifica, unisci, separa e converti certificati X.509, anche post-quantum"
 repository = "https://github.com/nicolafilippetto/certo"
+license = "MIT"
 publish = false
 
 [lib]
