@@ -1,64 +1,169 @@
-# Certo
+<div align="center">
 
-App portable per Windows che verifica, unisce, separa e converte certificati, senza `openssl` da riga di comando. Un solo `.exe`, niente da installare.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+  <img alt="Certo" src="docs/logo-light.svg" height="110">
+</picture>
 
-*Portable Windows app to check, merge, split and convert X.509 certificates, post-quantum included. The interface is in Italian and English.*
+### Certificates, sorted.
 
-![Certo](docs/schermata.png)
+Check, merge, split and convert X.509 certificates on Windows, without the OpenSSL command line.<br>
+One portable `.exe`. Nothing to install. Post-quantum ready.
 
-## Cosa fa
+[**Download**](https://github.com/nicolafilippetto/certo/releases/latest) · [What it does](#what-it-does) · [Privacy](#privacy) · [**Italiano**](#italiano)
 
-Trascini dentro i file, anche tutti insieme o una cartella intera, e Certo dice:
+[![Build](https://github.com/nicolafilippetto/certo/actions/workflows/build.yml/badge.svg)](https://github.com/nicolafilippetto/certo/actions/workflows/build.yml)
 
-- se la **chiave privata** è quella giusta
-- se la **catena** è completa e attendibile, e quale certificato manca
-- cosa c'è che non va: scadenze, firme deboli, nomi mancanti, revoche
-- se il certificato vale per un certo sito
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/result-dark.png">
+  <img alt="Certo reports that the private key does not match and an intermediate certificate is missing" src="docs/result-light.png" width="860">
+</picture>
 
-Poi **esporta** nel formato che serve: PFX (moderno o per vecchi Windows), Nginx/Apache, PEM unico per HAProxy, tre file separati, P7B, PEM, DER, solo chiave.
+</div>
 
-Legge PEM, CRT, CER, DER, PFX/P12, P7B, KEY, CSR e CRL, anche incollati come testo. I keystore Java nel vecchio formato JKS non sono ancora supportati.
+## What it does
 
-**Post-quantum:** ML-DSA, SLH-DSA e ML-KEM sono gestiti da OpenSSL 4.1, incluso nell'exe. I certificati compositi (classico + post-quantum), ancora in bozza IETF, vengono riconosciuti ma la loro firma non è verificabile.
+Drop in your files, all together or as a whole folder. Certo works out what they are, what belongs together and what is missing.
 
-## Uso di Internet
+- **Is this the right key?** Matches private keys, certificates and requests (CSR).
+- **Is the chain complete?** Rebuilds it in the right order, whatever order the files are in, and names the missing certificate.
+- **Will it work?** Flags expired certificates, weak signatures, short keys, missing names and revoked certificates, in plain language.
+- **Does it cover my site?** Type a host name and get a yes or no.
 
-Certo lavora in locale. Si collega solo per:
+Then export it for wherever it needs to go:
 
-1. **cercare aggiornamenti** su questa repository all'avvio (si disattiva da Opzioni)
-2. **«Controlla online»**, quando lo premi: revoca via OCSP o CRL, intermedi mancanti o rinnovati, elenco aggiornato delle root di Mozilla (da curl.se). Contatta gli indirizzi scritti nei certificati
+| Destination | What you get |
+|---|---|
+| Windows, IIS, Azure, Java | PFX protected with AES-256 |
+| Older Windows and appliances | PFX with 3DES encryption |
+| Nginx, Apache | `fullchain.pem` and `privkey.pem` |
+| HAProxy | A single PEM |
+| Firewalls, NAS, control panels | Certificate, chain and key in separate files |
+| Anything else | P7B, PEM, DER or the private key alone |
 
-Le chiavi private non lasciano mai il PC. L'unico file che Certo scrive da solo è `certo.json`, accanto all'exe, quando cambi un'opzione.
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/export-dark.png">
+  <img alt="Export screen with ready-made choices for common servers" src="docs/export-light.png" width="860">
+</picture>
+</div>
 
-## Aggiornamenti firmati
+**It reads** PEM, CRT, CER, DER, PFX/P12, P7B, KEY, CSR and CRL files, or text pasted with Ctrl+V.
 
-Ogni release contiene `latest.json`, con versione e SHA-256 dell'exe, e la sua firma Ed25519. La chiave pubblica è dentro l'app: se la firma o l'impronta non corrispondono, l'aggiornamento viene rifiutato.
+**Post-quantum:** ML-DSA, SLH-DSA and ML-KEM are supported through the bundled OpenSSL 4.1. Composite certificates (classic + post-quantum), still an IETF draft, are recognized but their signature cannot be verified yet.
 
-### Configurazione (una volta sola)
+## Check online
 
-1. Crea la chiave sul tuo PC: `openssl genpkey -algorithm ed25519 -out certo-update.key`
-2. Su GitHub: *Settings → Secrets and variables → Actions → New repository secret*, nome `UPDATE_KEY`, valore: tutto il contenuto del file
-3. Conserva il file al sicuro. Se lo perdi, le copie già distribuite non accetteranno più aggiornamenti
+One button, only when you press it:
 
-### Pubblicare una versione
+- checks revocation through OCSP, or CRL when the CA no longer offers OCSP
+- downloads missing intermediates and tells you if the CA has published a newer one
+- checks that the root is still in Mozilla's current list
 
-Aggiorna `version` in `Cargo.toml` (e `Cargo.lock`, con `cargo check`), poi:
+## Privacy
 
-```
-git tag v0.1.0
-git push origin v0.1.0
-```
+Certo handles private keys, so it works locally and tells you exactly when it goes online:
 
-GitHub compila, prova, firma e pubblica.
+1. **Updates:** it looks for a new version here on GitHub at startup. You can turn this off in Options.
+2. **Check online:** it contacts the addresses written in your certificates and downloads Mozilla's root list from curl.se.
 
-Questa firma protegge gli aggiornamenti. È diversa dalla firma Authenticode, che serve a evitare l'avviso di SmartScreen e richiede un certificato per la firma del codice.
+**Private keys never leave your PC.** There is no account and no telemetry. The only file Certo writes on its own is `certo.json`, next to the program, when you change an option.
 
-## Compilare
+**Updates are signed.** Certo only installs a new version if its Ed25519 signature and SHA-256 hash are valid.
 
-Servono Rust e Perl (OpenSSL viene compilato insieme all'app):
+## Getting started
+
+1. Download `certo.exe` from the [latest release](https://github.com/nicolafilippetto/certo/releases/latest).
+2. Put it wherever you like, even on a USB stick, and open it.
+
+It needs 64-bit Windows 10 or later. Windows may show a SmartScreen notice the first time, because the program does not have a commercial code-signing certificate.
+
+**Not supported yet:** Java keystores in the old JKS format, and creating new requests (CSR).
+
+## Build from source
+
+You need Rust and Perl. OpenSSL is compiled along with the app.
 
 ```
 cargo build --release
 cargo test
-cargo test --test online -- --ignored   # richiede Internet e openssl nel PATH
 ```
+
+---
+
+<div align="center">
+
+<h2 id="italiano">Italiano</h2>
+
+### Certificati, a posto.
+
+Verifica, unisci, separa e converti certificati X.509 su Windows, senza OpenSSL da riga di comando.<br>
+Un solo `.exe` portable. Niente da installare. Pronto per il post-quantum.
+
+[**Scarica**](https://github.com/nicolafilippetto/certo/releases/latest)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/esito-dark.png">
+  <img alt="Certo segnala che la chiave privata non corrisponde e che manca un certificato intermedio" src="docs/esito-light.png" width="860">
+</picture>
+
+</div>
+
+## Cosa fa
+
+Trascina i file, anche tutti insieme o una cartella intera. Certo capisce cosa sono, cosa va con cosa e cosa manca.
+
+- **La chiave è quella giusta?** Abbina chiavi private, certificati e richieste (CSR).
+- **La catena è completa?** La ricostruisce nell'ordine corretto, comunque siano messi i file, e dice quale certificato manca.
+- **Funzionerà?** Segnala certificati scaduti o revocati, firme deboli, chiavi corte e nomi mancanti, con parole semplici.
+- **Va bene per il mio sito?** Scrivi il nome e hai la risposta.
+
+Poi lo esporti per dove ti serve:
+
+| Destinazione | Cosa ottieni |
+|---|---|
+| Windows, IIS, Azure, Java | PFX protetto con AES-256 |
+| Vecchi Windows e apparati | PFX con cifratura 3DES |
+| Nginx, Apache | `fullchain.pem` e `privkey.pem` |
+| HAProxy | Un unico PEM |
+| Firewall, NAS, pannelli web | Certificato, catena e chiave in file separati |
+| Tutto il resto | P7B, PEM, DER o solo la chiave privata |
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/esporta-dark.png">
+  <img alt="Schermata di esportazione con le scelte pronte per i server più comuni" src="docs/esporta-light.png" width="860">
+</picture>
+</div>
+
+**Legge** file PEM, CRT, CER, DER, PFX/P12, P7B, KEY, CSR e CRL, oppure testo incollato con Ctrl+V.
+
+**Post-quantum:** ML-DSA, SLH-DSA e ML-KEM sono gestiti da OpenSSL 4.1, incluso nell'app. I certificati compositi (classico + post-quantum), ancora in bozza IETF, vengono riconosciuti ma la loro firma non è ancora verificabile.
+
+## Controlla online
+
+Un pulsante, solo quando lo premi:
+
+- verifica la revoca tramite OCSP, o CRL se la CA non offre più OCSP
+- scarica gli intermedi mancanti e avvisa se la CA ne ha pubblicato uno più recente
+- controlla che la root sia ancora nell'elenco attuale di Mozilla
+
+## Riservatezza
+
+Certo tratta chiavi private, quindi lavora in locale e dice con precisione quando si collega:
+
+1. **Aggiornamenti:** all'avvio cerca una nuova versione qui su GitHub. Si disattiva da Opzioni.
+2. **Controlla online:** contatta gli indirizzi scritti nei tuoi certificati e scarica l'elenco delle root di Mozilla da curl.se.
+
+**Le chiavi private non lasciano mai il PC.** Nessun account e nessuna telemetria. L'unico file che Certo scrive da solo è `certo.json`, accanto al programma, quando cambi un'opzione.
+
+**Gli aggiornamenti sono firmati.** Certo installa una nuova versione solo se la firma Ed25519 e l'impronta SHA-256 sono valide.
+
+## Per iniziare
+
+1. Scarica `certo.exe` dall'[ultima versione](https://github.com/nicolafilippetto/certo/releases/latest).
+2. Mettilo dove vuoi, anche su una chiavetta USB, e aprilo.
+
+Serve Windows 10 o successivo a 64 bit. Al primo avvio Windows può mostrare un avviso di SmartScreen, perché il programma non ha un certificato commerciale per la firma del codice.
+
+**Non ancora supportati:** i keystore Java nel vecchio formato JKS e la creazione di nuove richieste (CSR).

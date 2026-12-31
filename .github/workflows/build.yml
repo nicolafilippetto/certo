@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    paths-ignore: ["README.md", "docs/**"]
   pull_request:
 
 permissions:
@@ -87,7 +88,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          [ -n "$UPDATE_KEY" ] || { echo "::error::Manca il segreto UPDATE_KEY (vedi README)."; exit 1; }
+          [ -n "$UPDATE_KEY" ] || { echo "::error::Manca il segreto UPDATE_KEY."; exit 1; }
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           [ "$TAG" = "v$version" ] || { echo "::error::Il tag $TAG non corrisponde alla versione $version."; exit 1; }
           mkdir rel && cp out/target/release/certo.exe out/THIRD-PARTY-LICENSES.txt rel/ && cd rel
