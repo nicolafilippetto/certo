@@ -17,7 +17,7 @@ name = "certo"
 path = "src/main.rs"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "x11"] }
 foreign-types-shared = "0.1"
 libc = "0.2"
