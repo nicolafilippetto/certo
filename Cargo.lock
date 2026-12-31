@@ -529,7 +529,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "eframe",
- "foreign-types-shared 0.1.1",
+ "foreign-types-shared 0.3.1",
  "libc",
  "openssl",
  "openssl-sys",

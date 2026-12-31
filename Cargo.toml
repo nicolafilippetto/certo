@@ -19,7 +19,7 @@ path = "src/main.rs"
 [dependencies]
 base64 = "0.22"
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "x11"] }
-foreign-types-shared = "0.1"
+foreign-types-shared = "0.3"
 libc = "0.2"
 openssl = { version = "0.10.83", features = ["vendored"] }
 openssl-sys = "0.9.119"
