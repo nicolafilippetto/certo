@@ -85,6 +85,17 @@ fn intermedio_mancante_e_chiave_sbagliata() {
 }
 
 #[test]
+fn senza_root_interna_non_e_un_errore() {
+    setup();
+    let (_, inter) = chain_with(ec(), ec());
+    let k = ec();
+    let leaf = Spec::new("b.it", &k, Some(&inter), false).build();
+    let r = ws(&[("c", pem(&leaf)), ("i", pem(&inter.cert)), ("k", key_pem(&k))]).analyze(&TrustStore::default());
+    assert_eq!(r.identities[0].level(), Level::Warning);
+    assert!(has(&r.identities[0], Level::Warning, "Root non trovata"));
+}
+
+#[test]
 fn intermedio_omonimo_ma_sbagliato_viene_scartato() {
     setup();
     let (_, inter) = chain_with(ec(), ec());

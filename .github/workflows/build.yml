@@ -1,0 +1,100 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # La chiave privata non entra mai nella macchina che compila le dipendenze:
+  # qui se ne ricava solo la parte pubblica, da inserire nell'exe.
+  chiave:
+    runs-on: ubuntu-latest
+    outputs:
+      pubblica: ${{ steps.k.outputs.pubblica }}
+    steps:
+      - id: k
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+        run: |
+          if [ -z "$UPDATE_KEY" ]; then
+            echo "::warning::Segreto UPDATE_KEY assente: build di prova senza aggiornamenti automatici."
+            exit 0
+          fi
+          pub=$(printf '%s\n' "$UPDATE_KEY" | openssl pkey -pubout -outform DER | tail -c 32 | base64)
+          echo "pubblica=$pub" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: chiave
+    runs-on: windows-latest
+    env:
+      CERTO_UPDATE_PUBKEY: ${{ needs.chiave.outputs.pubblica }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test
+        run: cargo test --locked
+      - name: Compila
+        run: cargo build --release --locked
+      - name: Prova di avvio su Windows
+        shell: pwsh
+        run: |
+          $exe = "target\release\certo.exe"
+          $pem = "$env:RUNNER_TEMP\prova.crt"
+          & "C:\Program Files\Git\usr\bin\openssl.exe" req -x509 -newkey rsa:2048 -nodes -keyout "$env:RUNNER_TEMP\prova.key" -out $pem -subj "/CN=www.esempio.it" -addext "subjectAltName=DNS:www.esempio.it" -days 90
+          $p = Start-Process $exe -ArgumentList $pem, "$env:RUNNER_TEMP\prova.key" -PassThru
+          Start-Sleep 12
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $img.Save("$pwd\schermata.png")
+          $p.Refresh()
+          if ($p.HasExited) { throw "Certo si è chiuso subito (codice $($p.ExitCode))" }
+          if ($p.MainWindowTitle -ne "Certo") { throw "Finestra non aperta: '$($p.MainWindowTitle)'" }
+          Stop-Process $p
+          "{0:N1} MB" -f ((Get-Item $exe).Length / 1MB)
+      - name: Licenze delle librerie incluse
+        run: python tools/licenze.py THIRD-PARTY-LICENSES.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: certo-windows
+          path: |
+            target/release/certo.exe
+            THIRD-PARTY-LICENSES.txt
+            schermata.png
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: certo-windows
+          path: out
+      - name: Firma e pubblica
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [ -n "$UPDATE_KEY" ] || { echo "::error::Manca il segreto UPDATE_KEY (vedi README)."; exit 1; }
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$TAG" = "v$version" ] || { echo "::error::Il tag $TAG non corrisponde alla versione $version."; exit 1; }
+          mkdir rel && cp out/target/release/certo.exe out/THIRD-PARTY-LICENSES.txt rel/ && cd rel
+          printf '{"version":"%s","file":"certo.exe","sha256":"%s","size":%s}' \
+            "$version" "$(sha256sum certo.exe | cut -d' ' -f1)" "$(stat -c %s certo.exe)" > latest.json
+          umask 077
+          printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/k.pem"
+          trap 'rm -f "$RUNNER_TEMP/k.pem"' EXIT
+          openssl pkeyutl -sign -inkey "$RUNNER_TEMP/k.pem" -rawin -in latest.json | base64 -w0 > latest.json.sig
+          gh release create "$TAG" certo.exe latest.json latest.json.sig THIRD-PARTY-LICENSES.txt --title "Certo $version" --generate-notes

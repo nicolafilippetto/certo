@@ -506,16 +506,35 @@ fn chain_findings(id: &Identity, out: &mut Vec<Finding>) {
             ),
         )),
         Trust::Missing { issuer, urls } => {
-            let hint = if urls.is_empty() {
-                t!("Chiedilo alla CA e aggiungilo qui.", "Ask the CA for it and add it here.")
+            let online = !urls.is_empty();
+            // Se c'è già un intermedio, di solito quella che manca è solo la root.
+            out.push(if id.chain.len() > 1 || info::is_ca(&id.cert) {
+                Finding::new(
+                    Level::Warning,
+                    t!("Root non trovata: «{issuer}»", "Root not found: “{issuer}”"),
+                    if online {
+                        t!(
+                            "Non è fra i file né fra quelle note. Premi «Controlla online» per capire se manca ancora un intermedio.",
+                            "It is neither in the files nor among the known ones. Press “Check online” to see whether an intermediate is still missing."
+                        )
+                    } else {
+                        t!(
+                            "Normale per una CA aziendale interna: aggiungi qui la sua root per verificare la catena fino in fondo.",
+                            "Expected for an internal company CA: add its root here to verify the whole chain."
+                        )
+                    },
+                )
             } else {
-                t!("Premi «Controlla online» per scaricarlo dalla CA.", "Press “Check online” to download it from the CA.")
-            };
-            out.push(Finding::new(
-                Level::Error,
-                t!("Catena interrotta: manca «{issuer}»", "Broken chain: “{issuer}” is missing"),
-                hint,
-            ));
+                Finding::new(
+                    Level::Error,
+                    t!("Catena interrotta: manca «{issuer}»", "Broken chain: “{issuer}” is missing"),
+                    if online {
+                        t!("Premi «Controlla online» per scaricarlo dalla CA.", "Press “Check online” to download it from the CA.")
+                    } else {
+                        t!("Chiedilo alla CA e aggiungilo qui.", "Ask the CA for it and add it here.")
+                    },
+                )
+            });
         }
     }
     let absent: Vec<String> = id

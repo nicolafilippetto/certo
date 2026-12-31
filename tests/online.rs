@@ -1,5 +1,5 @@
 //! Prova "Controlla online" contro una CA locale: server web interno per AIA e
-//! CRL, `openssl ocsp` come responder. Serve l'eseguibile openssl nel PATH, quindi:
+//! CRL, `openssl ocsp` come responder. Controlla anche i PFX con un OpenSSL esterno. Serve l'eseguibile openssl nel PATH, quindi:
 //!   cargo test --test online -- --ignored
 mod common;
 
@@ -159,4 +159,65 @@ fn ca_pubblica_reale() {
     println!("{:?}\n{:?}", o.revocation.values(), o.findings.values());
     assert!(o.revocation.values().any(|r| matches!(r, Revocation::Good { .. })));
     assert!(o.findings.values().flatten().any(|f| f.title == "Root attuale"));
+}
+
+/// I PFX devono aprirsi con un OpenSSL indipendente e usare la cifratura promessa.
+#[test]
+#[ignore]
+fn pfx_letti_da_openssl_esterno() {
+    use certo::export::{Input, Preset, build};
+    certo::init();
+    let k = rsa(2048);
+    let ca = Spec::new("PFX CA", &k, None, true).into_ca();
+    let k2 = ec();
+    let c = Spec::new("pfx.it", &k2, Some(&ca), false).build();
+    let issuers = [ca.cert.clone()];
+    for (preset, cipher, legacy) in [(Preset::Pfx, "AES-256-CBC", false), (Preset::PfxLegacy, "pbeWithSHA1And3-KeyTripleDES-CBC", true)] {
+        let i = Input { name: "pfx.it", cert: &c, issuers: &issuers, key: Some(&k2), include_root: true, password: "prova", traditional_key: false };
+        let path = std::env::temp_dir().join(format!("certo-{}-{legacy}.pfx", std::process::id()));
+        std::fs::write(&path, &build(preset, &i).unwrap()[0].bytes).unwrap();
+        let out = std::process::Command::new("openssl").args(["pkcs12", "-info", "-nodes", "-passin", "pass:prova", "-in"]).arg(&path).output().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let text = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
+        assert!(out.status.success(), "{text}");
+        assert!(text.contains(cipher), "{text}");
+        assert_eq!(text.matches("BEGIN CERTIFICATE").count(), 2);
+        assert!(text.contains("friendlyName: pfx.it"));
+    }
+}
+
+/// Stessi comandi di `.github/workflows/build.yml`: firma, controllo, download, installazione.
+#[test]
+#[ignore]
+fn ciclo_di_aggiornamento() {
+    use certo::update;
+    certo::init();
+    let (port, files) = serve();
+    let base = format!("http://127.0.0.1:{port}");
+    let dir = std::env::temp_dir().join(format!("certo-upd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = r#"set -euo pipefail
+        openssl genpkey -algorithm ed25519 -out k.pem
+        openssl pkey -in k.pem -pubout -outform DER | tail -c 32 > pub
+        printf 'exe nuovo' > certo.exe
+        printf '{"version":"%s","file":"certo.exe","sha256":"%s","size":%s}' 9.0.0 "$(sha256sum certo.exe | cut -d' ' -f1)" "$(stat -c %s certo.exe)" > latest.json
+        openssl pkeyutl -sign -inkey k.pem -rawin -in latest.json | base64 -w0 > latest.json.sig"#;
+    assert!(std::process::Command::new("bash").args(["-c", script]).current_dir(&dir).status().unwrap().success());
+    let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
+    for n in ["latest.json", "latest.json.sig", "certo.exe"] {
+        files.lock().unwrap().insert(format!("/{n}"), read(n));
+    }
+    let key = openssl::pkey::PKey::public_key_from_raw_bytes(&read("pub"), openssl::pkey::Id::ED25519).unwrap();
+    let http = Http::default();
+    assert!(update::check_at(&http, &base, &key, "9.0.0").unwrap().is_none());
+    let m = update::check_at(&http, &base, &key, "0.1.0").unwrap().unwrap();
+    let bytes = update::download_at(&http, &base, &m, &mut |_| {}).unwrap();
+    let exe = dir.join("installato.exe");
+    std::fs::write(&exe, b"vecchio").unwrap();
+    update::install(&exe, &bytes).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), b"exe nuovo");
+    // Exe sostituito sul server dopo la firma: rifiutato.
+    files.lock().unwrap().insert("/certo.exe".into(), b"exe falso".to_vec());
+    assert!(update::download_at(&http, &base, &m, &mut |_| {}).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
