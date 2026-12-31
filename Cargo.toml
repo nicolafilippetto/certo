@@ -17,8 +17,9 @@ name = "certo"
 path = "src/main.rs"
 
 [dependencies]
+arboard = { version = "3.7", default-features = false }
 base64 = "0.23"
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wgpu", "x11"] }
 foreign-types-shared = "0.1"
 libc = "0.2"
 openssl = { version = "0.10.83", features = ["vendored"] }
@@ -33,6 +34,7 @@ zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 schannel = "0.1"
+windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 
 [build-dependencies]
 winresource = "0.1"

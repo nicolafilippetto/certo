@@ -1,19 +1,22 @@
-//! Creazione di una richiesta di certificato (CSR) con la sua chiave privata.
-//! La chiave viene scritta solo cifrata, in un file accanto alla CSR.
+//! Creazione di richieste di certificato (CSR) e di certificati autofirmati,
+//! con una chiave nuova o già esistente. Le chiavi nuove si salvano solo cifrate.
 
 use crate::der;
+use crate::export::OutFile;
 use crate::info;
+use openssl::asn1::Asn1Time;
+use openssl::bn::{BigNum, MsbOption};
 use openssl::ec::{EcGroup, EcKey};
 use openssl::error::ErrorStack;
 use openssl::hash::MessageDigest;
 use openssl::nid::Nid;
-use openssl::pkey::{KeyType, PKey, Private};
+use openssl::pkey::{Id, KeyType, PKey, PKeyRef, Private};
 use openssl::rand::{rand_bytes, rand_priv_bytes};
 use openssl::rsa::Rsa;
 use openssl::stack::Stack;
 use openssl::symm::{Cipher, encrypt};
-use openssl::x509::extension::{ExtendedKeyUsage, KeyUsage, SubjectAlternativeName};
-use openssl::x509::{X509NameBuilder, X509Ref, X509Req, X509ReqBuilder};
+use openssl::x509::extension::{BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName, SubjectKeyIdentifier};
+use openssl::x509::{X509, X509Builder, X509Extension, X509Name, X509NameBuilder, X509Ref, X509Req, X509ReqBuilder, X509v3Context};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
@@ -28,18 +31,16 @@ pub enum KeyKind {
     Rsa2048,
     Rsa3072,
     Rsa4096,
-    EcP256,
     EcP384,
     MlDsa65,
     MlDsa87,
 }
 
 impl KeyKind {
-    pub const ALL: [KeyKind; 7] = [
+    pub const ALL: [KeyKind; 6] = [
         KeyKind::Rsa2048,
         KeyKind::Rsa3072,
         KeyKind::Rsa4096,
-        KeyKind::EcP256,
         KeyKind::EcP384,
         KeyKind::MlDsa65,
         KeyKind::MlDsa87,
@@ -50,7 +51,6 @@ impl KeyKind {
             KeyKind::Rsa2048 => t!("RSA 2048 (consigliata)", "RSA 2048 (recommended)"),
             KeyKind::Rsa3072 => "RSA 3072".into(),
             KeyKind::Rsa4096 => "RSA 4096".into(),
-            KeyKind::EcP256 => "ECC P-256".into(),
             KeyKind::EcP384 => "ECC P-384".into(),
             KeyKind::MlDsa65 => t!("ML-DSA-65 (post-quantum)", "ML-DSA-65 (post-quantum)"),
             KeyKind::MlDsa87 => t!("ML-DSA-87 (post-quantum)", "ML-DSA-87 (post-quantum)"),
@@ -63,12 +63,13 @@ impl KeyKind {
             KeyKind::Rsa3072 | KeyKind::Rsa4096 => {
                 t!("Più robusta, ma collegamenti un po' più lenti.", "Stronger, with slightly slower connections.")
             }
-            KeyKind::EcP256 | KeyKind::EcP384 => {
-                t!("Più leggera e veloce. Accettata da tutti i sistemi recenti.", "Lighter and faster. Accepted by all recent systems.")
-            }
+            KeyKind::EcP384 => t!(
+                "Più leggera di RSA, accettata dai sistemi recenti. La P-256 non c'è: il NIST l'ha deprecata.",
+                "Lighter than RSA, accepted by recent systems. P-256 is not offered: NIST has deprecated it."
+            ),
             KeyKind::MlDsa65 | KeyKind::MlDsa87 => t!(
-                "Per prove o CA interne: chiedi prima alla tua CA se l'accetta.",
-                "For tests or internal CAs: ask your CA first whether it accepts it."
+                "Solo CA interne e prove: le CA pubbliche non emettono ancora certificati ML-DSA per i siti.",
+                "Internal CAs and tests only: public CAs do not issue ML-DSA certificates for websites yet."
             ),
         }
     }
@@ -85,18 +86,9 @@ impl KeyKind {
             KeyKind::Rsa2048 => rsa(2048),
             KeyKind::Rsa3072 => rsa(3072),
             KeyKind::Rsa4096 => rsa(4096),
-            KeyKind::EcP256 => ec(Nid::X9_62_PRIME256V1),
             KeyKind::EcP384 => ec(Nid::SECP384R1),
             KeyKind::MlDsa65 => ml_dsa(KeyType::ML_DSA_65),
             KeyKind::MlDsa87 => ml_dsa(KeyType::ML_DSA_87),
-        }
-    }
-
-    fn digest(self) -> MessageDigest {
-        match self {
-            KeyKind::MlDsa65 | KeyKind::MlDsa87 => MessageDigest::null(),
-            KeyKind::EcP384 => MessageDigest::sha384(),
-            _ => MessageDigest::sha256(),
         }
     }
 
@@ -105,8 +97,8 @@ impl KeyKind {
         match info::cert_algos(cert).key.name.as_str() {
             "RSA 3072 bit" => KeyKind::Rsa3072,
             "RSA 4096 bit" => KeyKind::Rsa4096,
-            "ECC P-256" => KeyKind::EcP256,
-            "ECC P-384" | "ECC P-521" => KeyKind::EcP384,
+            // La P-256 è deprecata: chi rinnova passa alla P-384.
+            "ECC P-256" | "ECC P-384" | "ECC P-521" => KeyKind::EcP384,
             "ML-DSA-44" | "ML-DSA-65" => KeyKind::MlDsa65,
             "ML-DSA-87" => KeyKind::MlDsa87,
             _ => KeyKind::Rsa2048,
@@ -220,7 +212,28 @@ pub fn clean_name(text: &str) -> Result<String, String> {
     Ok(t)
 }
 
-fn build_csr(form: &Form, names: &[String], key: &PKey<Private>) -> Result<X509Req, ErrorStack> {
+/// L'impronta adatta alla chiave; quelle moderne (Ed25519, ML-DSA…) la includono già.
+fn digest(key: &PKeyRef<Private>) -> MessageDigest {
+    match key.id() {
+        Id::RSA | Id::RSA_PSS => MessageDigest::sha256(),
+        Id::EC if key.bits() > 384 => MessageDigest::sha512(),
+        Id::EC if key.bits() > 256 => MessageDigest::sha384(),
+        Id::EC => MessageDigest::sha256(),
+        _ => MessageDigest::null(),
+    }
+}
+
+/// Perché una chiave già esistente non è adatta a un certificato per server.
+pub fn unusable(key: &PKeyRef<Private>) -> Option<String> {
+    let algo = info::key_algo(key).name;
+    if matches!(key.id(), Id::RSA | Id::RSA_PSS) && key.bits() < 2048 {
+        return Some(t!("{algo}: troppo corta, le CA la rifiutano. Creane una nuova.", "{algo}: too short, CAs reject it. Create a new one."));
+    }
+    let cannot_sign = matches!(key.id(), Id::X25519 | Id::X448 | Id::DH | Id::DSA) || algo.starts_with("ML-KEM");
+    cannot_sign.then(|| t!("{algo}: non può firmare certificati. Creane una nuova.", "{algo}: it cannot sign certificates. Create a new one."))
+}
+
+fn subject(form: &Form, cn: &str) -> Result<X509Name, ErrorStack> {
     let mut subject = X509NameBuilder::new()?;
     let country = form.country.trim().to_uppercase();
     for (nid, v) in [
@@ -229,32 +242,71 @@ fn build_csr(form: &Form, names: &[String], key: &PKey<Private>) -> Result<X509R
         (Nid::LOCALITYNAME, form.city.trim()),
         (Nid::ORGANIZATIONNAME, form.organization.trim()),
         (Nid::ORGANIZATIONALUNITNAME, form.unit.trim()),
-        // Il CN non può superare 64 caratteri: oltre, il nome resta solo nei SAN.
-        (Nid::COMMONNAME, if names[0].len() <= 64 { names[0].as_str() } else { "" }),
+        (Nid::COMMONNAME, cn),
     ] {
         if !v.is_empty() {
             subject.append_entry_by_nid(nid, v)?;
         }
     }
-    let mut b = X509ReqBuilder::new()?;
-    b.set_version(0)?;
-    b.set_subject_name(&subject.build())?;
-    b.set_pubkey(key)?;
+    Ok(subject.build())
+}
+
+fn extensions(names: &[String], key: &PKeyRef<Private>, ctx: &X509v3Context) -> Result<Vec<X509Extension>, ErrorStack> {
     let mut san = SubjectAlternativeName::new();
     for n in names {
         if n.parse::<IpAddr>().is_ok() { san.ip(n) } else { san.dns(n) };
     }
     let mut usage = KeyUsage::new();
     usage.critical().digital_signature();
-    if matches!(form.kind, KeyKind::Rsa2048 | KeyKind::Rsa3072 | KeyKind::Rsa4096) {
+    if key.id() == Id::RSA {
         usage.key_encipherment();
     }
+    Ok(vec![san.build(ctx)?, usage.build()?, ExtendedKeyUsage::new().server_auth().build()?])
+}
+
+fn build_csr(form: &Form, names: &[String], key: &PKey<Private>) -> Result<X509Req, ErrorStack> {
+    let mut b = X509ReqBuilder::new()?;
+    b.set_version(0)?;
+    // Il CN non può superare 64 caratteri: oltre, il nome resta solo nei SAN.
+    b.set_subject_name(&*subject(form, if names[0].len() <= 64 { &names[0] } else { "" })?)?;
+    b.set_pubkey(key)?;
     let mut ext = Stack::new()?;
-    ext.push(san.build(&b.x509v3_context(None))?)?;
-    ext.push(usage.build()?)?;
-    ext.push(ExtendedKeyUsage::new().server_auth().build()?)?;
+    for e in extensions(names, key, &b.x509v3_context(None))? {
+        ext.push(e)?;
+    }
     b.add_extensions(&ext)?;
-    b.sign(key, form.kind.digest())?;
+    b.sign(key, digest(key))?;
+    Ok(b.build())
+}
+
+fn build_self_signed(form: &Form, names: &[String], key: &PKey<Private>, days: u32) -> Result<X509, ErrorStack> {
+    let mut b = X509Builder::new()?;
+    b.set_version(2)?;
+    let mut serial = BigNum::new()?;
+    serial.rand(127, MsbOption::ONE, false)?;
+    b.set_serial_number(&*serial.to_asn1_integer()?)?;
+    // Qui il soggetto è anche l'emittente e non può restare vuoto.
+    let cn: String = names[0].chars().take(64).collect();
+    let name = subject(form, &cn)?;
+    b.set_subject_name(&name)?;
+    b.set_issuer_name(&name)?;
+    b.set_pubkey(key)?;
+    // Un'ora di margine per i PC con l'orologio un po' indietro.
+    let now = info::now();
+    b.set_not_before(&*Asn1Time::from_unix(now - 3600)?)?;
+    b.set_not_after(&*Asn1Time::from_unix(now + i64::from(days) * 86_400)?)?;
+    // Vale per questi nomi soltanto: anche installato, non può firmare altri certificati.
+    b.append_extension(BasicConstraints::new().critical().build()?)?;
+    let ext = {
+        let ctx = b.x509v3_context(None, None);
+        let mut ext = extensions(names, key, &ctx)?;
+        ext.push(SubjectKeyIdentifier::new().build(&ctx)?);
+        ext
+    };
+    for e in ext {
+        b.append_extension(e)?;
+    }
+    b.sign(key, digest(key))?;
     Ok(b.build())
 }
 
@@ -288,12 +340,23 @@ pub fn encrypted_key_pem(key: &PKey<Private>, password: &str) -> Result<String, 
     Ok(pem)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Output {
+    /// CSR da far firmare a una CA.
+    Request,
+    SelfSigned { days: u32 },
+}
+
+#[derive(Clone)]
 pub struct Created {
     pub name: String,
-    pub csr_path: PathBuf,
-    pub key_path: PathBuf,
-    pub csr_pem: String,
+    /// La CSR o il certificato autofirmato.
+    pub path: PathBuf,
+    pub pem: String,
+    /// Assente se la chiave esisteva già.
+    pub key_path: Option<PathBuf>,
+    pub key: PKey<Private>,
+    pub cert: Option<X509>,
     /// Impronta della chiave pubblica: riconosce il certificato quando arriva.
     pub fingerprint: String,
 }
@@ -302,41 +365,102 @@ pub fn key_fingerprint(spki: &[u8]) -> String {
     info::sha256(spki).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Genera, scrive e rilegge i due file. Non sovrascrive mai nulla.
-pub fn create(form: &Form, password: &str, dir: &Path) -> Result<Created, String> {
+/// Crea CSR o certificato. Se la chiave è nuova la salva cifrata e la rilegge.
+/// Non sovrascrive mai nulla.
+pub fn create(form: &Form, output: Output, existing: Option<PKey<Private>>, password: &str, dir: &Path) -> Result<Created, String> {
     let names = form.check()?;
-    if password.chars().count() < MIN_PASSWORD {
+    let ssl = |e: ErrorStack| t!("Operazione non riuscita: {e}", "Operation failed: {e}");
+    let new_key = existing.is_none();
+    if new_key && password.chars().count() < MIN_PASSWORD {
         return Err(t!("La password deve avere almeno {MIN_PASSWORD} caratteri.", "The password must have at least {MIN_PASSWORD} characters."));
     }
-    let ssl = |e: ErrorStack| t!("Operazione non riuscita: {e}", "Operation failed: {e}");
-    let key = form.kind.generate().map_err(ssl)?;
-    let csr = build_csr(form, &names, &key).map_err(ssl)?;
-    let csr_pem = String::from_utf8(csr.to_pem().map_err(ssl)?).map_err(|e| e.to_string())?;
-    let key_pem = encrypted_key_pem(&key, password).map_err(ssl)?;
+    let key = match existing {
+        Some(k) => match unusable(&k) {
+            Some(e) => return Err(e),
+            None => k,
+        },
+        None => form.kind.generate().map_err(ssl)?,
+    };
+    let (pem, cert, ext) = match output {
+        Output::Request => (build_csr(form, &names, &key).and_then(|r| r.to_pem()).map_err(ssl)?, None, "csr"),
+        Output::SelfSigned { days } => {
+            let c = build_self_signed(form, &names, &key, days).map_err(ssl)?;
+            (c.to_pem().map_err(ssl)?, Some(c), "crt")
+        }
+    };
+    let pem = String::from_utf8(pem).map_err(|e| e.to_string())?;
 
     let base = crate::export::file_name(&names[0]);
-    let (csr_path, key_path) = (1..1000)
+    let (path, key_path) = (1..1000)
         .map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
-        .map(|b| (dir.join(format!("{b}.csr")), dir.join(format!("{b}.key"))))
-        .find(|(c, k)| !c.exists() && !k.exists())
+        .map(|b| (dir.join(format!("{b}.{ext}")), dir.join(format!("{b}.key"))))
+        .find(|(p, k)| !p.exists() && !(new_key && k.exists()))
         .ok_or_else(|| t!("Troppi file con lo stesso nome nella cartella.", "Too many files with the same name in the folder."))?;
-    write_new(&key_path, key_pem.as_bytes())?;
-    if let Err(e) = write_new(&csr_path, csr_pem.as_bytes()) {
-        let _ = std::fs::remove_file(&key_path);
+    if new_key {
+        write_new(&key_path, encrypted_key_pem(&key, password).map_err(ssl)?.as_bytes())?;
+        // Una chiave illeggibile si scoprirebbe solo all'arrivo del certificato: meglio adesso.
+        let readable = std::fs::read(&key_path)
+            .ok()
+            .and_then(|b| PKey::private_key_from_pem_passphrase(&b, password.as_bytes()).ok())
+            .is_some_and(|k| k.public_eq(&key));
+        if !readable {
+            let _ = std::fs::remove_file(&key_path);
+            return Err(t!("la chiave salvata non si rilegge correttamente. Prova un'altra cartella.", "the saved key cannot be read back. Try another folder."));
+        }
+    }
+    if let Err(e) = write_new(&path, pem.as_bytes()) {
+        if new_key {
+            let _ = std::fs::remove_file(&key_path);
+        }
         return Err(e);
     }
-    // Una chiave illeggibile si scoprirebbe solo all'arrivo del certificato: meglio adesso.
-    let readable = std::fs::read(&key_path)
-        .ok()
-        .and_then(|b| PKey::private_key_from_pem_passphrase(&b, password.as_bytes()).ok())
-        .is_some_and(|k| csr.public_key().is_ok_and(|p| p.public_eq(&k)));
-    if !readable {
-        let _ = std::fs::remove_file(&key_path);
-        let _ = std::fs::remove_file(&csr_path);
-        return Err(t!("la chiave salvata non si rilegge correttamente. Prova un'altra cartella.", "the saved key cannot be read back. Try another folder."));
-    }
     let fingerprint = key_fingerprint(&key.public_key_to_der().map_err(ssl)?);
-    Ok(Created { name: names[0].clone(), csr_path, key_path, csr_pem, fingerprint })
+    Ok(Created { name: names[0].clone(), path, pem, key_path: new_key.then_some(key_path), key, cert, fingerprint })
+}
+
+/// Formati in cui si può convertire una chiave da sola.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum KeyFormat {
+    #[default]
+    Pem,
+    Traditional,
+    Der,
+    Public,
+}
+
+impl KeyFormat {
+    pub const ALL: [KeyFormat; 4] = [KeyFormat::Pem, KeyFormat::Traditional, KeyFormat::Der, KeyFormat::Public];
+
+    pub fn title(self) -> String {
+        match self {
+            KeyFormat::Pem => t!("PEM (PKCS#8)", "PEM (PKCS#8)"),
+            KeyFormat::Traditional => t!("PEM tradizionale", "Traditional PEM"),
+            KeyFormat::Der => t!("DER, binario", "DER, binary"),
+            KeyFormat::Public => t!("Solo chiave pubblica", "Public key only"),
+        }
+    }
+
+    pub fn hint(self) -> String {
+        match self {
+            KeyFormat::Pem => t!("Il formato attuale, letto quasi ovunque.", "The current format, read almost everywhere."),
+            KeyFormat::Traditional => t!("BEGIN RSA/EC PRIVATE KEY, per apparati più vecchi.", "BEGIN RSA/EC PRIVATE KEY, for older appliances."),
+            KeyFormat::Der => t!("PKCS#8 binario, per Java e alcuni programmi.", "Binary PKCS#8, for Java and some programs."),
+            KeyFormat::Public => t!("Si può dare a chiunque: non contiene segreti.", "Safe to share with anyone: it contains no secrets."),
+        }
+    }
+}
+
+pub fn convert_key(key: &PKey<Private>, format: KeyFormat, password: &str, name: &str) -> Result<OutFile, String> {
+    let ssl = |e: ErrorStack| t!("Operazione non riuscita: {e}", "Operation failed: {e}");
+    let name = crate::export::file_name(name);
+    let (name, bytes) = match format {
+        KeyFormat::Pem | KeyFormat::Traditional => {
+            (format!("{name}.key"), crate::export::key_pem(key, password, format == KeyFormat::Traditional)?)
+        }
+        KeyFormat::Der => (format!("{name}-key.der"), crate::export::key_der(key, password)?),
+        KeyFormat::Public => (format!("{name}-pub.pem"), key.public_key_to_pem().map_err(ssl)?),
+    };
+    Ok(OutFile { name, bytes, secret: format != KeyFormat::Public })
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {

@@ -45,24 +45,9 @@ jobs:
         run: cargo test --locked
       - name: Compila
         run: cargo build --release --locked
-      - name: Prova di avvio su Windows
-        shell: pwsh
-        run: |
-          $exe = "target\release\certo.exe"
-          $pem = "$env:RUNNER_TEMP\prova.crt"
-          & "C:\Program Files\Git\usr\bin\openssl.exe" req -x509 -newkey rsa:2048 -nodes -keyout "$env:RUNNER_TEMP\prova.key" -out $pem -subj "/CN=www.esempio.it" -addext "subjectAltName=DNS:www.esempio.it" -days 90
-          $p = Start-Process $exe -ArgumentList $pem, "$env:RUNNER_TEMP\prova.key" -PassThru
-          Start-Sleep 12
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          $img.Save("$pwd\schermata.png")
-          $p.Refresh()
-          if ($p.HasExited) { throw "Certo si è chiuso subito (codice $($p.ExitCode))" }
-          if ($p.MainWindowTitle -ne "Certo") { throw "Finestra non aperta: '$($p.MainWindowTitle)'" }
-          Stop-Process $p
-          "{0:N1} MB" -f ((Get-Item $exe).Length / 1MB)
+      - name: Prova su Windows (avvio e incolla)
+        shell: powershell
+        run: .\tools\prova-windows.ps1
       - name: Licenze delle librerie incluse
         run: python tools/licenze.py THIRD-PARTY-LICENSES.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

@@ -40,7 +40,7 @@ Then export it for wherever it needs to go:
 | Nginx, Apache | `fullchain.pem` and `privkey.pem` |
 | HAProxy | A single PEM |
 | Firewalls, NAS, control panels | Certificate, chain and key in separate files |
-| Anything else | P7B, PEM, DER or the private key alone |
+| Anything else | P7B, PEM, DER, or the private or public key alone |
 
 <div align="center">
 <picture>
@@ -49,16 +49,20 @@ Then export it for wherever it needs to go:
 </picture>
 </div>
 
-**It reads** PEM, CRT, CER, DER, PFX/P12, P7B, KEY, CSR and CRL files, or text pasted with Ctrl+V.
+**It reads** PEM, CRT, CER, DER, PFX/P12, P7B, KEY, CSR and CRL files, or text and files pasted with Ctrl+V.
 
 **Post-quantum:** ML-DSA, SLH-DSA and ML-KEM are supported through the bundled OpenSSL 4.1. Composite certificates (classic + post-quantum), still an IETF draft, are recognized but their signature cannot be verified yet.
 
-## Request a certificate
+## Create a certificate
 
-Enter the site name and Certo creates the request (CSR) for your CA, together with a new private key: RSA, ECC or post-quantum.
+Enter the site name and choose what you need:
 
-- To renew, open the old certificate: names and company details are already filled in.
-- The key is always saved encrypted, in the folder you choose. Certo never keeps the password.
+- **A request (CSR)** for your CA, with a new private key (RSA, ECC or post-quantum) or one you already have.
+- **A self-signed certificate** for tests and internal use, ready to export for your server.
+
+To renew, open the old certificate: names and company details are already filled in.
+
+- New keys are always saved encrypted, in the folder you choose. Certo never keeps the password.
 - If you want, Certo remembers the request. When the certificate arrives, it recognizes it and tells you where the key is.
 
 ## Check online
@@ -143,7 +147,7 @@ Poi lo esporti per dove ti serve:
 | Nginx, Apache | `fullchain.pem` e `privkey.pem` |
 | HAProxy | Un unico PEM |
 | Firewall, NAS, pannelli web | Certificato, catena e chiave in file separati |
-| Tutto il resto | P7B, PEM, DER o solo la chiave privata |
+| Tutto il resto | P7B, PEM, DER, oppure solo la chiave privata o pubblica |
 
 <div align="center">
 <picture>
@@ -152,16 +156,20 @@ Poi lo esporti per dove ti serve:
 </picture>
 </div>
 
-**Legge** file PEM, CRT, CER, DER, PFX/P12, P7B, KEY, CSR e CRL, oppure testo incollato con Ctrl+V.
+**Legge** file PEM, CRT, CER, DER, PFX/P12, P7B, KEY, CSR e CRL, oppure testo e file incollati con Ctrl+V.
 
 **Post-quantum:** ML-DSA, SLH-DSA e ML-KEM sono gestiti da OpenSSL 4.1, incluso nell'app. I certificati compositi (classico + post-quantum), ancora in bozza IETF, vengono riconosciuti ma la loro firma non è ancora verificabile.
 
-## Richiedi un certificato
+## Crea un certificato
 
-Scrivi il nome del sito e Certo crea la richiesta (CSR) per la tua CA, insieme a una nuova chiave privata: RSA, ECC o post-quantum.
+Scrivi il nome del sito e scegli cosa ti serve:
 
-- Per rinnovare, apri il vecchio certificato: nomi e dati dell'azienda sono già compilati.
-- La chiave viene sempre salvata cifrata, nella cartella che scegli. Certo non conserva mai la password.
+- **Una richiesta (CSR)** per la tua CA, con una nuova chiave privata (RSA, ECC o post-quantum) o con una che hai già.
+- **Un certificato autofirmato** per prove e uso interno, pronto da esportare per il tuo server.
+
+Per rinnovare, apri il vecchio certificato: nomi e dati dell'azienda sono già compilati.
+
+- Le chiavi nuove vengono sempre salvate cifrate, nella cartella che scegli. Certo non conserva mai la password.
 - Se vuoi, Certo ricorda la richiesta. Quando arriva il certificato lo riconosce e ti dice dov'è la chiave.
 
 ## Controlla online

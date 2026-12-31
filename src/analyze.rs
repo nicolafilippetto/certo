@@ -398,6 +398,23 @@ impl Workspace {
     }
 }
 
+/// Curve sotto i 384 bit: deprecate dal NIST il 30/12/2026, non ammesse dopo il 2027.
+fn small_curve(c: &X509Ref) -> bool {
+    use openssl::pkey::Id;
+    c.public_key().is_ok_and(|k| k.id() == Id::ED25519 || k.id() == Id::EC && k.bits() < 384)
+}
+
+/// 15 marzo 2027: Chrome e Apple smettono di accettare le CA pubbliche con chiave P-256.
+const P256_CA_BLOCK: i64 = 1_805_068_800;
+
+/// La catena pubblica passa da una CA P-256 e il certificato durerà oltre il blocco?
+fn blocked_ca(id: &Identity) -> bool {
+    let public = matches!(&id.trust, Trust::Trusted(s) if s.contains(&Source::Mozilla));
+    public
+        && id.chain.iter().skip(1).any(|l| info::cert_algos(&l.cert).key.name == "ECC P-256")
+        && info::unix(id.cert.not_after()).is_some_and(|e| e > P256_CA_BLOCK.max(info::now()))
+}
+
 fn key_matches<T: HasPublic>(k: &PKeyRef<T>, c: &X509Ref) -> bool {
     c.public_key().is_ok_and(|p| p.public_eq(k))
 }
@@ -484,6 +501,16 @@ fn chain_findings(id: &Identity, out: &mut Vec<Finding>) {
                 t!("Catena completa e attendibile", "Complete and trusted chain"),
                 t!("La root è riconosciuta da {who}.", "The root is recognized by {who}."),
             ));
+            if blocked_ca(id) {
+                out.push(Finding::new(
+                    Level::Warning,
+                    t!("La CA usa una chiave P-256", "The CA uses a P-256 key"),
+                    t!(
+                        "Chrome e Apple hanno annunciato che dal 15 marzo 2027 bloccheranno queste catene. Chiedi alla CA un certificato con catena RSA o P-384.",
+                        "Chrome and Apple announced they will block these chains from 15 March 2027. Ask the CA for a certificate with an RSA or P-384 chain."
+                    ),
+                ));
+            }
             if !src.contains(&Source::System) && cfg!(windows) {
                 out.push(Finding::new(
                     Level::Info,
@@ -699,6 +726,17 @@ fn cert_findings(l: &Link, position: usize, leaf_is_ca: bool, trust: &TrustStore
                 t!("RSA {bits} bit: il minimo accettato è 2048. Chiedi alla CA una catena aggiornata.", "RSA {bits} bit: the accepted minimum is 2048. Ask the CA for an updated chain.")
             },
         ).renew(leaf));
+    }
+    if leaf && small_curve(c) && info::unix(c.not_after()).is_none_or(|e| e > now) {
+        let alg = &algos.key.name;
+        out.push(Finding::new(
+            Level::Info,
+            t!("Chiave da cambiare al prossimo rinnovo", "Change the key at the next renewal"),
+            t!(
+                "{alg} funziona ancora, ma dal 30 dicembre 2026 il NIST la sconsiglia e dopo il 2027 non la ammette più. Passa a RSA o ECC P-384.",
+                "{alg} still works, but NIST deprecated it on 30 December 2026 and disallows it after 2027. Move to RSA or ECC P-384."
+            ),
+        ));
     }
     if leaf && !leaf_is_ca && info::sans(c.subject_alt_names()).is_empty() {
         out.push(Finding::new(

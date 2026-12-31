@@ -46,7 +46,7 @@ struct Pending {
 
 enum Event {
     Online(online::Outcome),
-    Request(Result<certo::request::Created, String>),
+    Request(Result<Box<certo::request::Created>, String>),
     UpdateChecked { result: Result<Option<update::Manifest>, String>, asked: bool },
     UpdateProgress(u64),
     UpdateReady(Result<(), String>),
@@ -89,6 +89,34 @@ pub struct App {
     export: export::State,
     request: request::State,
     details: Option<details::Cache>,
+    /// Ultima cartella usata, solo finché l'app è aperta.
+    folder: Option<PathBuf>,
+    /// Quando è stato visto l'ultimo Ctrl premuto.
+    ctrl: f64,
+}
+
+/// La cartella Download dell'utente, anche se spostata.
+#[cfg(windows)]
+fn downloads() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell};
+    let mut p = std::ptr::null_mut();
+    // SAFETY: in caso di successo Windows restituisce una stringa UTF-16 terminata da zero,
+    // che va liberata con CoTaskMemFree anche in caso di errore.
+    unsafe {
+        let r = Shell::SHGetKnownFolderPath(&Shell::FOLDERID_Downloads, 0, std::ptr::null_mut(), &mut p);
+        let path = (r >= 0 && !p.is_null()).then(|| {
+            let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+            PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(p, len)))
+        });
+        CoTaskMemFree(p.cast());
+        path
+    }
+}
+
+#[cfg(not(windows))]
+fn downloads() -> Option<PathBuf> {
+    std::env::home_dir().map(|h| h.join("Downloads")).filter(|d| d.is_dir())
 }
 
 fn settings_path() -> Option<PathBuf> {
@@ -129,6 +157,8 @@ impl App {
             export: Default::default(),
             request: Default::default(),
             details: None,
+            folder: None,
+            ctrl: f64::MIN,
         };
         if update::enabled() && !app.settings.skip_update_check {
             app.check_update(&cc.egui_ctx, false);
@@ -149,6 +179,9 @@ impl App {
         self.messages.clear();
         if self.tab == Tab::Request && !paths.is_empty() {
             self.tab = Tab::Verdict;
+        }
+        if let Some(p) = paths.first() {
+            self.folder = if p.is_dir() { Some(p.clone()) } else { p.parent().filter(|d| d.is_absolute()).map(Path::to_path_buf) };
         }
         let mut files = Vec::new();
         for p in paths {
@@ -245,8 +278,18 @@ impl App {
         self.refresh();
     }
 
+    /// Finestra di scelta: parte da Download, poi dall'ultima cartella usata.
+    fn dialog(&self) -> rfd::FileDialog {
+        let d = rfd::FileDialog::new();
+        match self.folder.clone().filter(|f| f.is_dir()).or_else(downloads) {
+            Some(f) => d.set_directory(f),
+            None => d,
+        }
+    }
+
     fn pick_files(&mut self) {
-        let picked = rfd::FileDialog::new()
+        let picked = self
+            .dialog()
             .set_title(t!("Scegli certificati e chiavi", "Choose certificates and keys"))
             .add_filter(t!("Certificati e chiavi", "Certificates and keys"), EXTENSIONS)
             .add_filter(t!("Tutti i file", "All files"), &["*"])
@@ -361,14 +404,14 @@ impl App {
             }
             if ui
                 .button(t!("Incolla", "Paste"))
-                .on_hover_text(t!("Incolla il testo di un certificato o di una chiave (Ctrl+V)", "Paste the text of a certificate or key (Ctrl+V)"))
+                .on_hover_text(t!("Il testo di un certificato o di una chiave, oppure file copiati (Ctrl+V)", "The text of a certificate or key, or copied files (Ctrl+V)"))
                 .clicked()
             {
-                ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
+                self.paste();
             }
             if ui
-                .button(t!("Nuova richiesta…", "New request…"))
-                .on_hover_text(t!("Crea una richiesta di certificato (CSR) da mandare alla CA", "Create a certificate request (CSR) to send to the CA"))
+                .button(t!("Crea certificato…", "Create certificate…"))
+                .on_hover_text(t!("Una richiesta (CSR) da mandare alla CA o un certificato autofirmato", "A request (CSR) to send to the CA or a self-signed certificate"))
                 .clicked()
             {
                 self.tab = Tab::Request;
@@ -630,6 +673,18 @@ impl App {
         if ctx.egui_wants_keyboard_input() || !self.pending.is_empty() {
             return;
         }
+        // Con file copiati (niente testo) la libreria grafica non segnala l'incolla:
+        // lo si riconosce dal rilascio della V.
+        let (now, released) = ctx.input(|i| {
+            if i.modifiers.command {
+                self.ctrl = i.time;
+            }
+            let v = |e: &egui::Event| matches!(e, egui::Event::Key { key: Key::V, pressed: false, .. });
+            (i.time, i.events.iter().any(v))
+        });
+        if released && now - self.ctrl < 1.0 && self.paste_files() {
+            return;
+        }
         let pasted = ctx.input(|i| {
             i.events.iter().find_map(|e| match e {
                 egui::Event::Paste(s) => Some(Zeroizing::new(s.clone().into_bytes())),
@@ -637,13 +692,39 @@ impl App {
             })
         });
         if let Some(b) = pasted {
-            self.messages.clear();
-            if self.tab == Tab::Request {
-                self.tab = Tab::Verdict;
-            }
-            self.open_bytes(t!("testo incollato", "pasted text"), b);
-            self.refresh();
+            self.paste_text(b);
         }
+    }
+
+    /// Il pulsante "Incolla": file copiati da Esplora file oppure testo.
+    fn paste(&mut self) {
+        if self.paste_files() {
+            return;
+        }
+        match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+            Ok(t) if !t.trim().is_empty() => self.paste_text(Zeroizing::new(t.into_bytes())),
+            _ => {
+                self.messages.clear();
+                self.say(Level::Info, t!("Negli appunti non c'è testo né file: copia prima il certificato.", "There is no text or file on the clipboard: copy the certificate first."));
+            }
+        }
+    }
+
+    fn paste_files(&mut self) -> bool {
+        let files = arboard::Clipboard::new().and_then(|mut c| c.get().file_list()).unwrap_or_default();
+        if !files.is_empty() {
+            self.open_paths(&files);
+        }
+        !files.is_empty()
+    }
+
+    fn paste_text(&mut self, text: Zeroizing<Vec<u8>>) {
+        self.messages.clear();
+        if self.tab == Tab::Request {
+            self.tab = Tab::Verdict;
+        }
+        self.open_bytes(t!("testo incollato", "pasted text"), text);
+        self.refresh();
     }
 }
 
@@ -674,7 +755,7 @@ impl eframe::App for App {
                     ui.selectable_value(&mut self.tab, t, RichText::new(text).size(15.5));
                 }
                 if self.tab == Tab::Request {
-                    ui.selectable_value(&mut self.tab, Tab::Request, RichText::new(t!("Nuova richiesta", "New request")).size(15.5));
+                    ui.selectable_value(&mut self.tab, Tab::Request, RichText::new(t!("Crea", "Create")).size(15.5));
                 }
             });
             ui.add_space(4.0);

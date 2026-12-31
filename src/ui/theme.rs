@@ -148,3 +148,22 @@ pub fn chip(ui: &mut Ui, text: &str, color: Color32) {
         .inner_margin(Margin::symmetric(7, 2))
         .show(ui, |ui| ui.label(RichText::new(text).color(color).small()));
 }
+
+/// Etichetta a larghezza fissa: i campi restano allineati e fermi.
+pub fn label(ui: &mut Ui, text: &str) {
+    ui.allocate_ui_with_layout(egui::vec2(160.0, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_width(160.0);
+        ui.label(weak(text));
+    });
+}
+
+/// Spiegazione in piccolo sotto un campo, sempre alta una riga.
+pub fn note(ui: &mut Ui, text: impl Into<String>) {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 14.0;
+        ui.horizontal(|ui| {
+            ui.add_space(168.0);
+            ui.add(egui::Label::new(small(text)).truncate());
+        });
+    });
+}

@@ -41,10 +41,10 @@ impl Preset {
             Preset::PfxLegacy => t!("PFX per vecchi Windows", "PFX for old Windows"),
             Preset::Nginx => t!("Nginx / Apache", "Nginx / Apache"),
             Preset::Haproxy => t!("PEM unico (HAProxy)", "Single PEM (HAProxy)"),
-            Preset::ApacheSplit => t!("Tre file: certificato, catena, chiave", "Three files: certificate, chain, key"),
+            Preset::ApacheSplit => t!("Tre file separati", "Three separate files"),
             Preset::P7b => t!("P7B, senza chiave", "P7B, no key"),
-            Preset::SeparatePem => t!("Separa tutto in PEM", "Split everything into PEM"),
-            Preset::SeparateDer => t!("Separa tutto in DER (.cer)", "Split everything into DER (.cer)"),
+            Preset::SeparatePem => t!("Separa in PEM", "Split into PEM"),
+            Preset::SeparateDer => t!("Separa in DER (.cer)", "Split into DER (.cer)"),
             Preset::Key => t!("Solo chiave privata", "Private key only"),
         }
     }
@@ -52,29 +52,29 @@ impl Preset {
     pub fn hint(self) -> String {
         match self {
             Preset::Pfx => t!(
-                "Chiave, certificato e intermedi in un file protetto (AES-256). Per Windows Server 2019 e successivi, Azure, Tomcat.",
-                "Key, certificate and intermediates in one protected file (AES-256). For Windows Server 2019 and later, Azure, Tomcat."
+                "Un solo file protetto (AES-256). Da Server 2019 in poi, Azure, Tomcat.",
+                "One protected file (AES-256). Server 2019 and later, Azure, Tomcat."
             ),
             Preset::PfxLegacy => t!(
-                "Come sopra, ma con la vecchia cifratura 3DES: serve per Windows Server 2016 e precedenti e per vecchi apparati. Meno sicuro.",
-                "Same as above with the old 3DES encryption: needed by Windows Server 2016 and earlier and by old appliances. Less secure."
+                "Cifratura 3DES, meno sicura: fino a Server 2016 e vecchi apparati.",
+                "3DES encryption, less secure: up to Server 2016 and old appliances."
             ),
             Preset::Nginx => t!(
-                "fullchain.pem (certificato + intermedi) e privkey.pem.",
-                "fullchain.pem (certificate + intermediates) and privkey.pem."
+                "fullchain.pem (certificato e intermedi) e privkey.pem.",
+                "fullchain.pem (certificate and intermediates) and privkey.pem."
             ),
             Preset::Haproxy => t!(
                 "Certificato, intermedi e chiave in un solo file di testo.",
                 "Certificate, intermediates and key in a single text file."
             ),
             Preset::ApacheSplit => t!(
-                "Per Apache vecchi, NAS, firewall e pannelli che chiedono i tre campi separati.",
-                "For old Apache, NAS, firewalls and panels asking for three separate fields."
+                "Certificato, catena e chiave: per NAS, firewall e pannelli web.",
+                "Certificate, chain and key: for NAS, firewalls and web panels."
             ),
             Preset::P7b => t!("Solo certificati e catena, in formato Windows.", "Certificates and chain only, in Windows format."),
             Preset::SeparatePem => t!("Un file per ogni certificato della catena, più la chiave.", "One file per certificate in the chain, plus the key."),
             Preset::SeparateDer => t!("Come sopra, in formato binario.", "Same as above, in binary format."),
-            Preset::Key => t!("In formato PKCS#8, con o senza password.", "In PKCS#8 format, with or without a password."),
+            Preset::Key => t!("Con o senza password.", "With or without a password."),
         }
     }
 
@@ -153,6 +153,15 @@ pub fn key_pem(k: &PKey<Private>, password: &str, traditional: bool) -> Res<Vec<
     r.map_err(err)
 }
 
+pub fn key_der(k: &PKey<Private>, password: &str) -> Res<Vec<u8>> {
+    let r = if password.is_empty() {
+        k.private_key_to_pkcs8()
+    } else {
+        k.private_key_to_pkcs8_passphrase(Cipher::aes_256_cbc(), password.as_bytes())
+    };
+    r.map_err(err)
+}
+
 pub fn build(preset: Preset, i: &Input) -> Res<Vec<OutFile>> {
     if preset.needs_key() && i.key.is_none() {
         return Err(t!("Serve la chiave privata: aggiungila ai file.", "The private key is required: add it to the files."));
@@ -203,11 +212,8 @@ pub fn build(preset: Preset, i: &Input) -> Res<Vec<OutFile>> {
             if let Some(k) = i.key {
                 if !is_der {
                     add(format!("{name}.key"), key_pem(k, i.password, i.traditional_key)?, true);
-                } else if i.password.is_empty() {
-                    add(format!("{name}-key.der"), k.private_key_to_pkcs8().map_err(err)?, true);
                 } else {
-                    let d = k.private_key_to_pkcs8_passphrase(Cipher::aes_256_cbc(), i.password.as_bytes());
-                    add(format!("{name}-key.der"), d.map_err(err)?, true);
+                    add(format!("{name}-key.der"), key_der(k, i.password)?, true);
                 }
             }
         }

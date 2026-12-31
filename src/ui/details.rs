@@ -137,7 +137,7 @@ impl App {
                     for (label, ext, bytes) in [(t!("Salva PEM…", "Save PEM…"), ext, &pem), (t!("Salva DER…", "Save DER…"), "der", &der)] {
                         if ui.button(label).clicked() {
                             let name = format!("{}.{ext}", export::file_name(&title));
-                            if let Some(p) = rfd::FileDialog::new().set_file_name(name).save_file()
+                            if let Some(p) = self.dialog().set_file_name(name).save_file()
                                 && let Err(e) = std::fs::write(p, bytes)
                             {
                                 failed = Some(e.to_string());
