@@ -6,14 +6,21 @@ on:
     tags: ["v*"]
     paths-ignore: ["README.md", "docs/**"]
   pull_request:
+  # Actions > Build > Run workflow: pubblica la versione scritta in Cargo.toml.
+  workflow_dispatch:
+    inputs:
+      pubblica:
+        description: "Pubblica la versione se tutte le prove sono verdi"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 # Un nuovo push annulla la build precedente, ma mai quella di una release.
 concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: build-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   # La chiave privata non entra mai nella macchina che compila le dipendenze:
@@ -60,7 +67,7 @@ jobs:
             schermata.png
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (inputs.pubblica && github.ref == 'refs/heads/main')
     needs: windows
     runs-on: ubuntu-latest
     permissions:
@@ -75,11 +82,12 @@ jobs:
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           set -euo pipefail
           [ -n "$UPDATE_KEY" ] || { echo "::error::Manca il segreto UPDATE_KEY."; exit 1; }
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          TAG=${TAG:-v$version}
           [ "$TAG" = "v$version" ] || { echo "::error::Il tag $TAG non corrisponde alla versione $version."; exit 1; }
           mkdir rel && cp out/target/release/certo.exe out/THIRD-PARTY-LICENSES.txt rel/ && cd rel
           printf '{"version":"%s","file":"certo.exe","sha256":"%s","size":%s}' \
@@ -88,4 +96,4 @@ jobs:
           printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/k.pem"
           trap 'rm -f "$RUNNER_TEMP/k.pem"' EXIT
           openssl pkeyutl -sign -inkey "$RUNNER_TEMP/k.pem" -rawin -in latest.json | base64 -w0 > latest.json.sig
-          gh release create "$TAG" certo.exe latest.json latest.json.sig THIRD-PARTY-LICENSES.txt --title "Certo $version" --notes-file ../.github/release-notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" certo.exe latest.json latest.json.sig THIRD-PARTY-LICENSES.txt --title "Certo $version" --notes-file ../.github/release-notes.md
