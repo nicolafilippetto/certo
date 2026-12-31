@@ -3,6 +3,13 @@
 param([string]$Exe = "target\release\certo.exe", [string]$Schermata = "schermata.png")
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+Add-Type -Namespace W -Name U -MemberDefinition @"
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, System.UIntPtr e);
+[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte scan, uint f, System.UIntPtr e);
+"@
 $A = [System.Windows.Automation.AutomationElement]
 $tutti = [System.Windows.Automation.TreeScope]::Descendants
 
@@ -40,6 +47,22 @@ function Premi([string]$nome) {
     $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+# Come farebbe una persona: clic su un punto vuoto della finestra, poi i tasti veri.
+function CtrlV {
+    $h = $script:p.MainWindowHandle
+    [W.U]::SetForegroundWindow($h) | Out-Null
+    $r = $A::FromHandle($h).Current.BoundingRectangle
+    [W.U]::SetCursorPos([int]$r.Left + 60, [int]$r.Top + 110) | Out-Null
+    [W.U]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    [W.U]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 700
+    if ([W.U]::GetForegroundWindow() -ne $h) { Foto; throw "La finestra di Certo non è in primo piano: prova non valida" }
+    foreach ($t in @(0x11, 0x1D, 0), @(0x56, 0x2F, 0), @(0x56, 0x2F, 2), @(0x11, 0x1D, 2)) {
+        [W.U]::keybd_event($t[0], $t[1], $t[2], [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 80
+    }
+}
+
 $dir = Join-Path $env:RUNNER_TEMP "prova"
 New-Item -ItemType Directory -Force $dir | Out-Null
 $ErrorActionPreference = "Continue" # openssl scrive l'avanzamento su stderr
@@ -54,9 +77,7 @@ try {
     if ($script:p.MainWindowTitle -ne "Certo") { throw "Titolo inatteso: '$($script:p.MainWindowTitle)'" }
 
     Get-Content -Raw "$dir\prova.crt" | Set-Clipboard
-    (New-Object -ComObject WScript.Shell).AppActivate($script:p.Id) | Out-Null
-    Start-Sleep 1
-    [System.Windows.Forms.SendKeys]::SendWait("^v")
+    CtrlV
     Aspetta "testo incollato"
     Aspetta "www.esempio.it"
 
@@ -68,7 +89,7 @@ try {
 
     Premi "Svuota"
     Aspetta "Trascina qui certificati e chiavi"
-    [System.Windows.Forms.SendKeys]::SendWait("^v")
+    CtrlV
     Aspetta "prova.key"
 } finally {
     if (!$script:p.HasExited) { Stop-Process $script:p }

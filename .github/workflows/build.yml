@@ -88,4 +88,4 @@ jobs:
           printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/k.pem"
           trap 'rm -f "$RUNNER_TEMP/k.pem"' EXIT
           openssl pkeyutl -sign -inkey "$RUNNER_TEMP/k.pem" -rawin -in latest.json | base64 -w0 > latest.json.sig
-          gh release create "$TAG" certo.exe latest.json latest.json.sig THIRD-PARTY-LICENSES.txt --title "Certo $version" --generate-notes
+          gh release create "$TAG" certo.exe latest.json latest.json.sig THIRD-PARTY-LICENSES.txt --title "Certo $version" --notes-file ../.github/release-notes.md

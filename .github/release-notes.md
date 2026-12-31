@@ -1,0 +1,21 @@
+**Certificates, sorted.** First public release.
+
+- Checks certificates, chains and private keys, and explains how to fix each problem
+- Merges, splits and exports to PFX, PEM, DER and P7B, with ready-made choices for common servers
+- Creates requests (CSR) and self-signed certificates, with a new key or one you already have
+- Checks revocation, intermediates and roots online, only when you ask
+- Supports post-quantum ML-DSA, SLH-DSA and ML-KEM
+
+Download `certo.exe` and open it: nothing to install. It needs 64-bit Windows 10 or later. Windows may show a SmartScreen notice the first time.
+
+---
+
+**Certificati, a posto.** Prima versione pubblica.
+
+- Verifica certificati, catene e chiavi private, e spiega come risolvere ogni problema
+- Unisce, separa ed esporta in PFX, PEM, DER e P7B, con scelte pronte per i server più comuni
+- Crea richieste (CSR) e certificati autofirmati, con una chiave nuova o una che hai già
+- Controlla online revoche, intermedi e root, solo quando lo chiedi
+- Supporta gli algoritmi post-quantum ML-DSA, SLH-DSA e ML-KEM
+
+Scarica `certo.exe` e aprilo: niente da installare. Serve Windows 10 o successivo a 64 bit. Al primo avvio Windows può mostrare un avviso di SmartScreen.
