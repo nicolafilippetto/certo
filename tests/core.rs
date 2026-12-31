@@ -299,3 +299,43 @@ fn elenco_mozilla_incorporato() {
     let t = TrustStore::load();
     assert!(t.roots.len() > 100);
 }
+
+/// File corrotti a caso: errori sì, chiusure improvvise mai.
+#[test]
+fn file_corrotti() {
+    setup();
+    let (root, inter) = chain_with(ec(), ec());
+    let k = ec();
+    let c = Spec::new("fuzz.it", &k, Some(&inter), false).build();
+    let i = Input { name: "f", cert: &c, issuers: &[inter.cert.clone(), root.cert.clone()], key: Some(&k), include_root: true, password: "x", traditional_key: false };
+    let mut seeds = vec![c.to_der().unwrap(), pem(&c), key_pem(&k), crl(&inter, &[&c], 7).to_der().unwrap(), csr("x.it", &k).to_der().unwrap()];
+    seeds.extend([Preset::Pfx, Preset::P7b].map(|p| export::build(p, &i).unwrap().remove(0).bytes));
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut rnd = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let trust = TrustStore::default();
+    for round in 0..6000 {
+        let mut b = seeds[round % seeds.len()].clone();
+        for _ in 0..1 + rnd(4) {
+            let at = rnd(b.len());
+            b[at] = rnd(256) as u8;
+        }
+        if rnd(5) == 0 {
+            b.truncate(rnd(b.len()));
+        }
+        if let Ok(l) = load(&b, Some("x")) {
+            let mut w = Workspace::default();
+            w.add("f", l.objects);
+            w.add("i", vec![certo::load::Found { object: Object::Cert(inter.cert.clone()), alias: None }]);
+            for id in w.analyze(&trust).identities {
+                certo::info::cert_algos(&id.cert);
+                certo::info::matches_host(&id.cert, "fuzz.it");
+                certo::info::crl_urls(&id.cert);
+            }
+        }
+    }
+}
