@@ -8,6 +8,9 @@ updates:
     # Le correzioni di sicurezza non aspettano.
     cooldown:
       default-days: 7
+    ignore:
+      # Deve restare alla stessa versione usata dal crate openssl.
+      - dependency-name: foreign-types-shared
     groups:
       librerie:
         update-types: [minor, patch]

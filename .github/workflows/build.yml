@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# Un nuovo push annulla la build precedente, ma mai quella di una release.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   # La chiave privata non entra mai nella macchina che compila le dipendenze:
   # qui se ne ricava solo la parte pubblica, da inserire nell'exe.
