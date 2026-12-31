@@ -1,0 +1,239 @@
+//! Creazione dei file pronti per i vari server.
+
+use crate::der;
+use openssl::hash::MessageDigest;
+use openssl::nid::Nid;
+use openssl::pkcs12::Pkcs12;
+use openssl::pkey::{Id, PKey, Private};
+use openssl::stack::Stack;
+use openssl::symm::Cipher;
+use openssl::x509::X509;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Preset {
+    Pfx,
+    PfxLegacy,
+    Nginx,
+    Haproxy,
+    ApacheSplit,
+    P7b,
+    SeparatePem,
+    SeparateDer,
+    Key,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 9] = [
+        Preset::Pfx,
+        Preset::PfxLegacy,
+        Preset::Nginx,
+        Preset::Haproxy,
+        Preset::ApacheSplit,
+        Preset::P7b,
+        Preset::SeparatePem,
+        Preset::SeparateDer,
+        Preset::Key,
+    ];
+
+    pub fn title(self) -> String {
+        match self {
+            Preset::Pfx => t!("PFX per Windows, IIS, Java", "PFX for Windows, IIS, Java"),
+            Preset::PfxLegacy => t!("PFX per vecchi Windows", "PFX for old Windows"),
+            Preset::Nginx => t!("Nginx / Apache", "Nginx / Apache"),
+            Preset::Haproxy => t!("PEM unico (HAProxy)", "Single PEM (HAProxy)"),
+            Preset::ApacheSplit => t!("Tre file: certificato, catena, chiave", "Three files: certificate, chain, key"),
+            Preset::P7b => t!("P7B, senza chiave", "P7B, no key"),
+            Preset::SeparatePem => t!("Separa tutto in PEM", "Split everything into PEM"),
+            Preset::SeparateDer => t!("Separa tutto in DER (.cer)", "Split everything into DER (.cer)"),
+            Preset::Key => t!("Solo chiave privata", "Private key only"),
+        }
+    }
+
+    pub fn hint(self) -> String {
+        match self {
+            Preset::Pfx => t!(
+                "Chiave, certificato e intermedi in un file protetto (AES-256). Per Windows Server 2019 e successivi, Azure, Tomcat.",
+                "Key, certificate and intermediates in one protected file (AES-256). For Windows Server 2019 and later, Azure, Tomcat."
+            ),
+            Preset::PfxLegacy => t!(
+                "Come sopra, ma con la vecchia cifratura 3DES: serve per Windows Server 2016 e precedenti e per vecchi apparati. Meno sicuro.",
+                "Same as above with the old 3DES encryption: needed by Windows Server 2016 and earlier and by old appliances. Less secure."
+            ),
+            Preset::Nginx => t!(
+                "fullchain.pem (certificato + intermedi) e privkey.pem.",
+                "fullchain.pem (certificate + intermediates) and privkey.pem."
+            ),
+            Preset::Haproxy => t!(
+                "Certificato, intermedi e chiave in un solo file di testo.",
+                "Certificate, intermediates and key in a single text file."
+            ),
+            Preset::ApacheSplit => t!(
+                "Per Apache vecchi, NAS, firewall e pannelli che chiedono i tre campi separati.",
+                "For old Apache, NAS, firewalls and panels asking for three separate fields."
+            ),
+            Preset::P7b => t!("Solo certificati e catena, in formato Windows.", "Certificates and chain only, in Windows format."),
+            Preset::SeparatePem => t!("Un file per ogni certificato della catena, più la chiave.", "One file per certificate in the chain, plus the key."),
+            Preset::SeparateDer => t!("Come sopra, in formato binario.", "Same as above, in binary format."),
+            Preset::Key => t!("In formato PKCS#8, con o senza password.", "In PKCS#8 format, with or without a password."),
+        }
+    }
+
+    pub fn needs_key(self) -> bool {
+        matches!(self, Preset::Pfx | Preset::PfxLegacy | Preset::Haproxy | Preset::Key)
+    }
+
+    pub fn is_pfx(self) -> bool {
+        matches!(self, Preset::Pfx | Preset::PfxLegacy)
+    }
+
+    /// Il preset può scrivere la chiave privata?
+    pub fn writes_key(self) -> bool {
+        self != Preset::P7b
+    }
+}
+
+pub struct Input<'a> {
+    /// Usato per i nomi dei file.
+    pub name: &'a str,
+    pub cert: &'a X509,
+    /// Emittenti in ordine, dall'intermedio alla root (se presente).
+    pub issuers: &'a [X509],
+    pub key: Option<&'a PKey<Private>>,
+    pub include_root: bool,
+    /// Vuota = nessuna protezione (non ammessa per i PFX).
+    pub password: &'a str,
+    /// Formato "BEGIN RSA/EC PRIVATE KEY", richiesto da alcuni apparati.
+    pub traditional_key: bool,
+}
+
+pub struct OutFile {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    /// Contiene la chiave privata.
+    pub secret: bool,
+}
+
+pub fn file_name(title: &str) -> String {
+    let s: String = title
+        .trim()
+        .replace("*.", "wildcard.")
+        .chars()
+        .map(|c| if c.is_alphanumeric() || "._-".contains(c) { c } else { '_' })
+        .take(80)
+        .collect();
+    let s = s.trim_matches(['.', '_', ' ']).to_string();
+    // Nomi riservati di Windows.
+    let stem = s.split('.').next().unwrap_or("").to_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")));
+    if s.is_empty() || reserved { format!("certificato{}{s}", if s.is_empty() { "" } else { "-" }) } else { s }
+}
+
+type Res<T> = Result<T, String>;
+
+fn err(e: openssl::error::ErrorStack) -> String {
+    t!("Operazione non riuscita: {e}", "Operation failed: {e}")
+}
+
+pub fn supports_traditional(k: &PKey<Private>) -> bool {
+    matches!(k.id(), Id::RSA | Id::EC)
+}
+
+pub fn key_pem(k: &PKey<Private>, password: &str, traditional: bool) -> Res<Vec<u8>> {
+    let c = Cipher::aes_256_cbc();
+    let pass = password.as_bytes();
+    let r = match (traditional && supports_traditional(k), password.is_empty(), k.id()) {
+        (false, true, _) => k.private_key_to_pem_pkcs8(),
+        (false, false, _) => k.private_key_to_pem_pkcs8_passphrase(c, pass),
+        (true, true, Id::RSA) => k.rsa().and_then(|r| r.private_key_to_pem()),
+        (true, false, Id::RSA) => k.rsa().and_then(|r| r.private_key_to_pem_passphrase(c, pass)),
+        (true, true, _) => k.ec_key().and_then(|r| r.private_key_to_pem()),
+        (true, false, _) => k.ec_key().and_then(|r| r.private_key_to_pem_passphrase(c, pass)),
+    };
+    r.map_err(err)
+}
+
+pub fn build(preset: Preset, i: &Input) -> Res<Vec<OutFile>> {
+    if preset.needs_key() && i.key.is_none() {
+        return Err(t!("Serve la chiave privata: aggiungila ai file.", "The private key is required: add it to the files."));
+    }
+    let chain: Vec<&X509> =
+        i.issuers.iter().filter(|c| i.include_root || !crate::info::is_self_issued(c)).collect();
+    let name = file_name(i.name);
+    let pem = |c: &X509| c.to_pem().map_err(err);
+    let chain_pem = || -> Res<Vec<u8>> { Ok(chain.iter().map(|c| pem(c)).collect::<Res<Vec<_>>>()?.concat()) };
+    let mut out = Vec::new();
+    let mut add = |name: String, bytes: Vec<u8>, secret: bool| out.push(OutFile { name, bytes, secret });
+    let key = || i.key.map(|k| key_pem(k, i.password, i.traditional_key)).transpose();
+
+    match preset {
+        Preset::Pfx | Preset::PfxLegacy => add(format!("{name}.pfx"), pfx(preset, i, &chain)?, true),
+        Preset::Nginx => {
+            add("fullchain.pem".into(), [pem(i.cert)?, chain_pem()?].concat(), false);
+            if let Some(k) = key()? {
+                add("privkey.pem".into(), k, true);
+            }
+        }
+        Preset::Haproxy => {
+            add(format!("{name}.pem"), [pem(i.cert)?, chain_pem()?, key()?.unwrap_or_default()].concat(), true)
+        }
+        Preset::ApacheSplit => {
+            add(format!("{name}.crt"), pem(i.cert)?, false);
+            if !chain.is_empty() {
+                add(format!("{name}-chain.crt"), chain_pem()?, false);
+            }
+            if let Some(k) = key()? {
+                add(format!("{name}.key"), k, true);
+            }
+        }
+        Preset::P7b => {
+            let ders = std::iter::once(i.cert)
+                .chain(chain.iter().copied())
+                .map(|c| c.to_der().map_err(err))
+                .collect::<Res<Vec<_>>>()?;
+            add(format!("{name}.p7b"), der::pkcs7_certs(&ders), false);
+        }
+        Preset::SeparatePem | Preset::SeparateDer => {
+            let is_der = preset == Preset::SeparateDer;
+            let ext = if is_der { "cer" } else { "pem" };
+            for (n, c) in std::iter::once(i.cert).chain(chain.iter().copied()).enumerate() {
+                let bytes = if is_der { c.to_der().map_err(err)? } else { pem(c)? };
+                add(format!("{}-{}.{ext}", n + 1, file_name(&crate::info::cert_title(c))), bytes, false);
+            }
+            if let Some(k) = i.key {
+                if !is_der {
+                    add(format!("{name}.key"), key_pem(k, i.password, i.traditional_key)?, true);
+                } else if i.password.is_empty() {
+                    add(format!("{name}-key.der"), k.private_key_to_pkcs8().map_err(err)?, true);
+                } else {
+                    let d = k.private_key_to_pkcs8_passphrase(Cipher::aes_256_cbc(), i.password.as_bytes());
+                    add(format!("{name}-key.der"), d.map_err(err)?, true);
+                }
+            }
+        }
+        Preset::Key => add(format!("{name}.key"), key()?.unwrap_or_default(), true),
+    }
+    Ok(out)
+}
+
+fn pfx(preset: Preset, i: &Input, chain: &[&X509]) -> Res<Vec<u8>> {
+    if i.password.is_empty() {
+        return Err(t!("Scegli una password per il PFX.", "Choose a password for the PFX."));
+    }
+    let key = i.key.ok_or_else(String::new)?;
+    let mut ca = Stack::new().map_err(err)?;
+    for c in chain {
+        ca.push((*c).clone()).map_err(err)?;
+    }
+    let mut b = Pkcs12::builder();
+    b.name(i.name).pkey(key).cert(i.cert).ca(ca);
+    if preset == Preset::PfxLegacy {
+        b.key_algorithm(Nid::PBE_WITHSHA1AND3_KEY_TRIPLEDES_CBC)
+            .cert_algorithm(Nid::PBE_WITHSHA1AND3_KEY_TRIPLEDES_CBC)
+            .mac_md(MessageDigest::sha1());
+    } else {
+        b.key_algorithm(Nid::AES_256_CBC).cert_algorithm(Nid::AES_256_CBC).mac_md(MessageDigest::sha256());
+    }
+    b.key_iter(10_000).mac_iter(10_000);
+    b.build2(i.password).and_then(|p| p.to_der()).map_err(err)
+}

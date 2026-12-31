@@ -1,0 +1,47 @@
+[package]
+name = "certo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Verifica, unisci, separa e converti certificati X.509, anche post-quantum"
+repository = "https://github.com/nicolafilippetto/certo"
+publish = false
+
+[lib]
+name = "certo"
+path = "src/lib.rs"
+
+[[bin]]
+name = "certo"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "x11"] }
+foreign-types-shared = "0.1"
+libc = "0.2"
+openssl = { version = "0.10.83", features = ["vendored"] }
+openssl-sys = "0.9.119"
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sys-locale = "0.3"
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+webpki-root-certs = "1"
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+schannel = "0.1"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev.package."*"]
+opt-level = 1
