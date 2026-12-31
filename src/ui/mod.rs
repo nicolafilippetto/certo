@@ -1,5 +1,6 @@
 mod details;
 mod export;
+mod request;
 mod theme;
 mod verdict;
 
@@ -23,6 +24,7 @@ enum Tab {
     Verdict,
     Export,
     Details,
+    Request,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
@@ -32,6 +34,9 @@ struct Settings {
     italian: Option<bool>,
     skip_update_check: bool,
     theme: Option<bool>, // true = scuro
+    /// Promemoria facoltativi: mai chiavi o password.
+    remember_requests: bool,
+    requests: Vec<request::Reminder>,
 }
 
 struct Pending {
@@ -41,6 +46,7 @@ struct Pending {
 
 enum Event {
     Online(online::Outcome),
+    Request(Result<certo::request::Created, String>),
     UpdateChecked { result: Result<Option<update::Manifest>, String>, asked: bool },
     UpdateProgress(u64),
     UpdateReady(Result<(), String>),
@@ -81,6 +87,7 @@ pub struct App {
     about: bool,
     host: String,
     export: export::State,
+    request: request::State,
     details: Option<details::Cache>,
 }
 
@@ -120,6 +127,7 @@ impl App {
             about: false,
             host: String::new(),
             export: Default::default(),
+            request: Default::default(),
             details: None,
         };
         if update::enabled() && !app.settings.skip_update_check {
@@ -129,16 +137,19 @@ impl App {
         app
     }
 
-    fn save_settings(&self) {
-        if let (Some(p), Ok(j)) = (settings_path(), serde_json::to_vec_pretty(&self.settings)) {
-            let _ = std::fs::write(p, j);
-        }
+    fn save_settings(&self) -> Result<(), String> {
+        let path = settings_path().ok_or_else(String::new)?;
+        let json = serde_json::to_vec_pretty(&self.settings).map_err(|e| e.to_string())?;
+        std::fs::write(path, json).map_err(|e| e.to_string())
     }
 
     // ---- file -------------------------------------------------------------
 
     fn open_paths(&mut self, paths: &[PathBuf]) {
         self.messages.clear();
+        if self.tab == Tab::Request && !paths.is_empty() {
+            self.tab = Tab::Verdict;
+        }
         let mut files = Vec::new();
         for p in paths {
             if p.is_dir() {
@@ -160,7 +171,7 @@ impl App {
             };
             match read {
                 Ok(b) => self.open_bytes(name, Zeroizing::new(b)),
-                Err(e) => self.say(Level::Error, format!("«{name}»: {e}")),
+                Err(e) => self.say(Level::Error, t!("«{name}»: {e}", "“{name}”: {e}")),
             }
         }
         self.refresh();
@@ -172,7 +183,7 @@ impl App {
                 let locked = l.locked;
                 let total = l.objects.len();
                 for n in l.notes {
-                    self.say(Level::Warning, format!("«{name}»: {n}"));
+                    self.say(Level::Warning, t!("«{name}»: {n}", "“{name}”: {n}"));
                 }
                 let added = self.ws.add(&name, l.objects);
                 if added == 0 && total > 0 && !locked {
@@ -182,7 +193,7 @@ impl App {
                     self.pending.push(Pending { name, bytes });
                 }
             }
-            Err(e) => self.say(Level::Error, format!("«{name}»: {e}")),
+            Err(e) => self.say(Level::Error, t!("«{name}»: {e}", "“{name}”: {e}")),
         }
     }
 
@@ -229,6 +240,7 @@ impl App {
         self.newer.clear();
         self.host.clear();
         self.export = Default::default();
+        self.request = Default::default();
         self.tab = Tab::Verdict;
         self.refresh();
     }
@@ -290,6 +302,7 @@ impl App {
     fn handle_events(&mut self) {
         while let Ok(e) = self.events.1.try_recv() {
             match e {
+                Event::Request(r) => self.request_done(r),
                 Event::Online(o) => {
                     self.checking = false;
                     if self.ws.items.is_empty() {
@@ -353,6 +366,13 @@ impl App {
             {
                 ui.ctx().send_viewport_cmd(ViewportCommand::RequestPaste);
             }
+            if ui
+                .button(t!("Nuova richiesta…", "New request…"))
+                .on_hover_text(t!("Crea una richiesta di certificato (CSR) da mandare alla CA", "Create a certificate request (CSR) to send to the CA"))
+                .clicked()
+            {
+                self.tab = Tab::Request;
+            }
             let has = !self.ws.items.is_empty();
             if has && ui.button(t!("Svuota", "Clear")).clicked() {
                 self.clear();
@@ -413,7 +433,7 @@ impl App {
         }
         if before != self.settings {
             apply_theme(ui.ctx(), &self.settings);
-            self.save_settings();
+            let _ = self.save_settings();
         }
     }
 
@@ -523,7 +543,7 @@ impl App {
         let stroke = Stroke::new(if hovering { 2.5 } else { 1.5 }, color);
         let pts = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
         ui.painter().extend(egui::Shape::dashed_line(&pts, stroke, 8.0, 6.0));
-        let content = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width().min(560.0), 230.0));
+        let content = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width().min(560.0), 250.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
             ui.vertical_centered(|ui| {
                 ui.label(strong(t!("Trascina qui certificati e chiavi", "Drop certificates and keys here"), 24.0));
@@ -538,6 +558,10 @@ impl App {
                 ui.add_space(10.0);
                 ui.label(small("PEM · CRT · CER · DER · PFX · P12 · P7B · KEY · CSR · CRL"));
                 ui.label(small(t!("Tutto resta su questo PC.", "Everything stays on this PC.")));
+                let n = self.settings.requests.len();
+                if n > 0 && ui.link(t!("Richieste in attesa: {n}", "Pending requests: {n}")).clicked() {
+                    self.tab = Tab::Request;
+                }
             });
         });
     }
@@ -614,6 +638,9 @@ impl App {
         });
         if let Some(b) = pasted {
             self.messages.clear();
+            if self.tab == Tab::Request {
+                self.tab = Tab::Verdict;
+            }
             self.open_bytes(t!("testo incollato", "pasted text"), b);
             self.refresh();
         }
@@ -639,12 +666,15 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             self.show_messages(ui);
             if self.ws.items.is_empty() {
-                self.welcome(ui);
+                if self.tab == Tab::Request { self.request_tab(ui) } else { self.welcome(ui) }
                 return;
             }
             ui.horizontal(|ui| {
                 for (t, text) in [(Tab::Verdict, t!("Esito", "Result")), (Tab::Export, t!("Esporta", "Export")), (Tab::Details, t!("Dettagli", "Details"))] {
                     ui.selectable_value(&mut self.tab, t, RichText::new(text).size(15.5));
+                }
+                if self.tab == Tab::Request {
+                    ui.selectable_value(&mut self.tab, Tab::Request, RichText::new(t!("Nuova richiesta", "New request")).size(15.5));
                 }
             });
             ui.add_space(4.0);
@@ -652,6 +682,7 @@ impl eframe::App for App {
                 Tab::Verdict => self.verdict(ui),
                 Tab::Export => self.export_tab(ui),
                 Tab::Details => self.details_tab(ui),
+                Tab::Request => self.request_tab(ui),
             }
         });
         self.password_dialog(&ctx);

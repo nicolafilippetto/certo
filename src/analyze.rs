@@ -33,11 +33,17 @@ pub struct Finding {
     pub level: Level,
     pub title: String,
     pub detail: String,
+    /// Si risolve chiedendo un nuovo certificato.
+    pub renew: bool,
 }
 
 impl Finding {
     pub fn new(level: Level, title: String, detail: String) -> Self {
-        Self { level, title, detail }
+        Self { level, title, detail, renew: false }
+    }
+
+    pub fn renew(self, yes: bool) -> Self {
+        Self { renew: yes, ..self }
     }
 }
 
@@ -326,10 +332,10 @@ impl Workspace {
                 Level::Error,
                 t!("La chiave privata non corrisponde", "The private key does not match"),
                 t!(
-                    "Nessuna delle chiavi caricate appartiene a questo certificato. Cerca la chiave generata insieme alla richiesta (CSR), oppure fai riemettere il certificato.",
-                    "None of the loaded keys belongs to this certificate. Look for the key generated along with the request (CSR), or have the certificate reissued."
+                    "Nessuna delle chiavi caricate appartiene a questo certificato. Cerca la chiave generata insieme alla richiesta (CSR); se è andata persa, crea una nuova richiesta e fai riemettere il certificato.",
+                    "None of the loaded keys belongs to this certificate. Look for the key generated along with the request (CSR); if it is lost, create a new request and have the certificate reissued."
                 ),
-            ));
+            ).renew(true));
         } else if !ca {
             out.push(Finding::new(
                 Level::Info,
@@ -361,7 +367,7 @@ impl Workspace {
                         Finding::new(
                             Level::Warning,
                             t!("Chiave senza certificato", "Key without a certificate"),
-                            t!("«{src}» non corrisponde a nessun certificato caricato.", "“{src}” does not match any loaded certificate."),
+                            t!("«{src}» non corrisponde a nessun certificato caricato. Aggiungi quello giusto, oppure togli la chiave dall'elenco.", "“{src}” does not match any loaded certificate. Add the right one, or remove the key from the list."),
                         )
                     });
                 }
@@ -371,7 +377,7 @@ impl Workspace {
                         report.loose.push(Finding::new(
                             Level::Warning,
                             t!("Firma della richiesta non verificata", "Request signature not verified"),
-                            t!("La CSR «{src}» è danneggiata o usa un algoritmo non gestito.", "CSR “{src}” is damaged or uses an unsupported algorithm."),
+                            t!("La CSR «{src}» è danneggiata o usa un algoritmo non gestito. Non inviarla alla CA: creane una nuova.", "CSR “{src}” is damaged or uses an unsupported algorithm. Do not send it to the CA: create a new one."),
                         ));
                     }
                 }
@@ -493,10 +499,10 @@ fn chain_findings(id: &Identity, out: &mut Vec<Finding>) {
             Level::Warning,
             t!("Certificato autofirmato", "Self-signed certificate"),
             t!(
-                "Browser e client lo segnaleranno come non sicuro, a meno di installarlo su ogni PC.",
-                "Browsers and clients will flag it as unsafe unless it is installed on every PC."
+                "Browser e client lo segnaleranno come non sicuro, a meno di installarlo su ogni PC. Per un sito pubblico crea una richiesta e falla firmare da una CA.",
+                "Browsers and clients will flag it as unsafe unless it is installed on every PC. For a public site, create a request and have a CA sign it."
             ),
-        )),
+        ).renew(true)),
         Trust::UnknownRoot => out.push(Finding::new(
             Level::Warning,
             t!("Catena completa, ma root non riconosciuta", "Complete chain, but unknown root"),
@@ -560,15 +566,15 @@ fn chain_findings(id: &Identity, out: &mut Vec<Finding>) {
             Level::Warning,
             t!("Firma non verificabile", "Signature cannot be verified"),
             t!(
-                "Usa un algoritmo troppo recente o sperimentale: la catena è ricostruita solo dai nomi.",
-                "It uses a very new or experimental algorithm: the chain is rebuilt from names only."
+                "Usa un algoritmo troppo recente o sperimentale: la catena è ricostruita solo dai nomi. Per ora usalo solo in ambienti di prova.",
+                "It uses a very new or experimental algorithm: the chain is rebuilt from names only. For now, use it in test environments only."
             ),
         ));
     } else if id.chain.len() > 1
         && !matches!(id.trust, Trust::Missing { .. })
         && let Some(problem) = openssl_verify(id)
     {
-        out.push(Finding::new(Level::Error, t!("La catena non è valida", "The chain is not valid"), problem));
+        out.push(Finding::new(Level::Error, t!("La catena non è valida", "The chain is not valid"), t!("{problem} Chiedi alla CA i certificati intermedi corretti.", "{problem} Ask the CA for the correct intermediate certificates.")));
     }
 }
 
@@ -618,20 +624,36 @@ fn cert_findings(l: &Link, position: usize, leaf_is_ca: bool, trust: &TrustStore
             out.push(Finding::new(
                 Level::Error,
                 t!("«{name}» è scaduto", "“{name}” has expired"),
-                t!("Scaduto il {date} ({ago} giorni fa).", "Expired on {date} ({ago} days ago)."),
-            ));
+                if leaf {
+                    t!(
+                        "Scaduto il {date} ({ago} giorni fa). Crea una nuova richiesta e fallo riemettere dalla CA.",
+                        "Expired on {date} ({ago} days ago). Create a new request and have the CA reissue it."
+                    )
+                } else {
+                    t!(
+                        "Scaduto il {date} ({ago} giorni fa). Premi «Controlla online» per cercare la versione rinnovata, oppure chiedila alla CA.",
+                        "Expired on {date} ({ago} days ago). Press “Check online” to look for the renewed version, or ask the CA for it."
+                    )
+                },
+            ).renew(leaf));
         } else if leaf {
             let (level, title) = if days < 30 {
                 (Level::Warning, t!("Scade fra {days} giorni", "Expires in {days} days"))
             } else {
                 (Level::Ok, t!("Valido per altri {days} giorni", "Valid for {days} more days"))
             };
-            out.push(Finding::new(level, title, t!("Scadenza: {date}.", "Expiry: {date}.")));
+            let soon = level == Level::Warning;
+            let detail = if soon {
+                t!("Scadenza: {date}. Prepara il rinnovo adesso, per non restare fermo.", "Expiry: {date}. Prepare the renewal now to avoid an outage.")
+            } else {
+                t!("Scadenza: {date}.", "Expiry: {date}.")
+            };
+            out.push(Finding::new(level, title, detail).renew(soon));
         } else if days < 30 {
             out.push(Finding::new(
                 Level::Warning,
                 t!("«{name}» scade fra {days} giorni", "“{name}” expires in {days} days"),
-                t!("Scadenza: {date}.", "Expiry: {date}."),
+                t!("Scadenza: {date}. Premi «Controlla online» per cercare la versione rinnovata.", "Expiry: {date}. Press “Check online” to look for the renewed version."),
             ));
         }
     }
@@ -640,15 +662,15 @@ fn cert_findings(l: &Link, position: usize, leaf_is_ca: bool, trust: &TrustStore
         out.push(Finding::new(
             Level::Error,
             t!("«{name}» non è ancora valido", "“{name}” is not valid yet"),
-            t!("Lo sarà dal {date}. Controlla anche l'orologio del PC.", "It will be from {date}. Check the PC clock too."),
+            t!("Lo sarà dal {date}: aspetta quel giorno per installarlo. Se la data è già passata, l'orologio del PC è sbagliato.", "It will be from {date}: wait until then to install it. If that date has passed, the PC clock is wrong."),
         ));
     }
     if trust.is_disallowed(c) {
         out.push(Finding::new(
             Level::Error,
             t!("«{name}» è bloccato da Windows", "“{name}” is blocked by Windows"),
-            t!("È nell'elenco dei certificati non attendibili di questo PC.", "It is in this PC's list of untrusted certificates."),
-        ));
+            t!("È nell'elenco dei certificati non attendibili di questo PC. Non usarlo: chiedi un certificato a un'altra CA.", "It is in this PC's list of untrusted certificates. Do not use it: get a certificate from another CA."),
+        ).renew(leaf));
     }
     let algos = info::cert_algos(c);
     if !root && algo::is_weak_hash(&algos.signature_oid) {
@@ -656,8 +678,12 @@ fn cert_findings(l: &Link, position: usize, leaf_is_ca: bool, trust: &TrustStore
         out.push(Finding::new(
             Level::Error,
             t!("«{name}» ha una firma insicura", "“{name}” has an insecure signature"),
-            t!("Usa {alg}, rifiutato dai browser e dai sistemi moderni.", "It uses {alg}, rejected by browsers and modern systems."),
-        ));
+            if leaf {
+                t!("Usa {alg}, rifiutato dai browser e dai sistemi moderni. Fallo riemettere con SHA-256 o superiore.", "It uses {alg}, rejected by browsers and modern systems. Have it reissued with SHA-256 or better.")
+            } else {
+                t!("Usa {alg}, rifiutato dai browser e dai sistemi moderni. Chiedi alla CA una catena aggiornata.", "It uses {alg}, rejected by browsers and modern systems. Ask the CA for an updated chain.")
+            },
+        ).renew(leaf));
     }
     if let Ok(k) = c.public_key()
         && matches!(k.id(), openssl::pkey::Id::RSA | openssl::pkey::Id::RSA_PSS)
@@ -667,15 +693,19 @@ fn cert_findings(l: &Link, position: usize, leaf_is_ca: bool, trust: &TrustStore
         out.push(Finding::new(
             Level::Error,
             t!("«{name}» ha una chiave troppo corta", "“{name}” has a key that is too short"),
-            t!("RSA {bits} bit: il minimo accettato è 2048.", "RSA {bits} bit: the accepted minimum is 2048."),
-        ));
+            if leaf {
+                t!("RSA {bits} bit: il minimo accettato è 2048. Crea una nuova richiesta con una chiave più lunga.", "RSA {bits} bit: the accepted minimum is 2048. Create a new request with a longer key.")
+            } else {
+                t!("RSA {bits} bit: il minimo accettato è 2048. Chiedi alla CA una catena aggiornata.", "RSA {bits} bit: the accepted minimum is 2048. Ask the CA for an updated chain.")
+            },
+        ).renew(leaf));
     }
     if leaf && !leaf_is_ca && info::sans(c.subject_alt_names()).is_empty() {
         out.push(Finding::new(
             Level::Warning,
             t!("Nessun nome alternativo (SAN)", "No alternative names (SAN)"),
-            t!("I browser ignorano il CN: per un sito web questo certificato non funziona.", "Browsers ignore the CN: this certificate will not work for a website."),
-        ));
+            t!("I browser ignorano il CN: per un sito web questo certificato non funziona. Crea una nuova richiesta: Certo aggiunge i nomi da solo.", "Browsers ignore the CN: this certificate will not work for a website. Create a new request: Certo adds the names automatically."),
+        ).renew(true));
     }
     match &l.revocation {
         Some(Revocation::Revoked { when, reason, via }) => {
@@ -683,8 +713,18 @@ fn cert_findings(l: &Link, position: usize, leaf_is_ca: bool, trust: &TrustStore
             out.push(Finding::new(
                 Level::Error,
                 t!("«{name}» è stato revocato", "“{name}” has been revoked"),
-                t!("Revocato il {when}{why} (fonte: {via}).", "Revoked on {when}{why} (source: {via})."),
-            ));
+                if leaf {
+                    t!(
+                        "Revocato il {when}{why} (fonte: {via}). Toglilo dai server e sostituiscilo con uno nuovo, con una chiave nuova.",
+                        "Revoked on {when}{why} (source: {via}). Remove it from the servers and replace it with a new one, using a new key."
+                    )
+                } else {
+                    t!(
+                        "Revocato il {when}{why} (fonte: {via}). Chiedi alla CA un nuovo certificato con una catena valida.",
+                        "Revoked on {when}{why} (source: {via}). Ask the CA for a new certificate with a valid chain."
+                    )
+                },
+            ).renew(true));
         }
         Some(Revocation::Good { via }) if leaf => out.push(Finding::new(
             Level::Ok,
@@ -694,7 +734,7 @@ fn cert_findings(l: &Link, position: usize, leaf_is_ca: bool, trust: &TrustStore
         Some(Revocation::Unknown { why }) => out.push(Finding::new(
             Level::Info,
             t!("Revoca di «{name}» non verificabile", "Revocation of “{name}” could not be checked"),
-            why.clone(),
+            t!("Motivo: {why}. Riprova più tardi o chiedi conferma alla CA.", "Reason: {why}. Try again later or check with the CA."),
         )),
         _ => {}
     }

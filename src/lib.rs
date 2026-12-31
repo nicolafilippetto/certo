@@ -11,6 +11,7 @@ pub mod info;
 pub mod load;
 pub mod net;
 pub mod online;
+pub mod request;
 pub mod roots;
 pub mod update;
 

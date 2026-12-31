@@ -46,7 +46,7 @@ impl State {
     }
 }
 
-fn random_password() -> String {
+pub fn random_password() -> String {
     // Senza caratteri ambigui (0/O, 1/l/I), 20 simboli da un alfabeto di 56: ~116 bit.
     const ALPHABET: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut out = String::new();

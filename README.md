@@ -7,7 +7,7 @@
 
 ### Certificates, sorted.
 
-Check, merge, split and convert X.509 certificates on Windows, without the OpenSSL command line.<br>
+Request, check, merge, split and convert X.509 certificates on Windows, without the OpenSSL command line.<br>
 One portable `.exe`. Nothing to install. Post-quantum ready.
 
 [**Download**](https://github.com/nicolafilippetto/certo/releases/latest) · [What it does](#what-it-does) · [Privacy](#privacy) · [**Italiano**](#italiano)
@@ -29,6 +29,7 @@ Drop in your files, all together or as a whole folder. Certo works out what they
 - **Is the chain complete?** Rebuilds it in the right order, whatever order the files are in, and names the missing certificate.
 - **Will it work?** Flags expired certificates, weak signatures, short keys, missing names and revoked certificates, in plain language.
 - **Does it cover my site?** Type a host name and get a yes or no.
+- **What do I do now?** Every problem comes with the next step to fix it.
 
 Then export it for wherever it needs to go:
 
@@ -52,6 +53,14 @@ Then export it for wherever it needs to go:
 
 **Post-quantum:** ML-DSA, SLH-DSA and ML-KEM are supported through the bundled OpenSSL 4.1. Composite certificates (classic + post-quantum), still an IETF draft, are recognized but their signature cannot be verified yet.
 
+## Request a certificate
+
+Enter the site name and Certo creates the request (CSR) for your CA, together with a new private key: RSA, ECC or post-quantum.
+
+- To renew, open the old certificate: names and company details are already filled in.
+- The key is always saved encrypted, in the folder you choose. Certo never keeps the password.
+- If you want, Certo remembers the request. When the certificate arrives, it recognizes it and tells you where the key is.
+
 ## Check online
 
 One button, only when you press it:
@@ -67,7 +76,7 @@ Certo handles private keys, so it works locally and tells you exactly when it go
 1. **Updates:** it looks for a new version here on GitHub at startup. You can turn this off in Options.
 2. **Check online:** it contacts the addresses written in your certificates and downloads Mozilla's root list from curl.se.
 
-**Private keys never leave your PC.** There is no account and no telemetry. The only file Certo writes on its own is `certo.json`, next to the program, when you change an option.
+**Private keys never leave your PC.** There is no account and no telemetry. The only file Certo writes on its own is `certo.json`, next to the program. It holds your options and, if you turn them on, request reminders: name, date and key location, never keys or passwords.
 
 **Updates are signed.** Certo only installs a new version if its Ed25519 signature and SHA-256 hash are valid.
 
@@ -78,7 +87,7 @@ Certo handles private keys, so it works locally and tells you exactly when it go
 
 It needs 64-bit Windows 10 or later. Windows may show a SmartScreen notice the first time, because the program does not have a commercial code-signing certificate.
 
-**Not supported yet:** Java keystores in the old JKS format, and creating new requests (CSR).
+**Not supported yet:** Java keystores in the old JKS format.
 
 ## Build from source
 
@@ -103,7 +112,7 @@ Certo is released under the [MIT license](LICENSE).
 
 ### Certificati, a posto.
 
-Verifica, unisci, separa e converti certificati X.509 su Windows, senza OpenSSL da riga di comando.<br>
+Richiedi, verifica, unisci, separa e converti certificati X.509 su Windows, senza OpenSSL da riga di comando.<br>
 Un solo `.exe` portable. Niente da installare. Pronto per il post-quantum.
 
 [**Scarica**](https://github.com/nicolafilippetto/certo/releases/latest)
@@ -123,6 +132,7 @@ Trascina i file, anche tutti insieme o una cartella intera. Certo capisce cosa s
 - **La catena è completa?** La ricostruisce nell'ordine corretto, comunque siano messi i file, e dice quale certificato manca.
 - **Funzionerà?** Segnala certificati scaduti o revocati, firme deboli, chiavi corte e nomi mancanti, con parole semplici.
 - **Va bene per il mio sito?** Scrivi il nome e hai la risposta.
+- **E adesso cosa faccio?** Ogni problema è accompagnato dal passo per risolverlo.
 
 Poi lo esporti per dove ti serve:
 
@@ -146,6 +156,14 @@ Poi lo esporti per dove ti serve:
 
 **Post-quantum:** ML-DSA, SLH-DSA e ML-KEM sono gestiti da OpenSSL 4.1, incluso nell'app. I certificati compositi (classico + post-quantum), ancora in bozza IETF, vengono riconosciuti ma la loro firma non è ancora verificabile.
 
+## Richiedi un certificato
+
+Scrivi il nome del sito e Certo crea la richiesta (CSR) per la tua CA, insieme a una nuova chiave privata: RSA, ECC o post-quantum.
+
+- Per rinnovare, apri il vecchio certificato: nomi e dati dell'azienda sono già compilati.
+- La chiave viene sempre salvata cifrata, nella cartella che scegli. Certo non conserva mai la password.
+- Se vuoi, Certo ricorda la richiesta. Quando arriva il certificato lo riconosce e ti dice dov'è la chiave.
+
 ## Controlla online
 
 Un pulsante, solo quando lo premi:
@@ -161,7 +179,7 @@ Certo tratta chiavi private, quindi lavora in locale e dice con precisione quand
 1. **Aggiornamenti:** all'avvio cerca una nuova versione qui su GitHub. Si disattiva da Opzioni.
 2. **Controlla online:** contatta gli indirizzi scritti nei tuoi certificati e scarica l'elenco delle root di Mozilla da curl.se.
 
-**Le chiavi private non lasciano mai il PC.** Nessun account e nessuna telemetria. L'unico file che Certo scrive da solo è `certo.json`, accanto al programma, quando cambi un'opzione.
+**Le chiavi private non lasciano mai il PC.** Nessun account e nessuna telemetria. L'unico file che Certo scrive da solo è `certo.json`, accanto al programma. Contiene le opzioni e, se li attivi, i promemoria delle richieste: nome, data e posizione della chiave, mai chiavi o password.
 
 **Gli aggiornamenti sono firmati.** Certo installa una nuova versione solo se la firma Ed25519 e l'impronta SHA-256 sono valide.
 
@@ -172,7 +190,7 @@ Certo tratta chiavi private, quindi lavora in locale e dice con precisione quand
 
 Serve Windows 10 o successivo a 64 bit. Al primo avvio Windows può mostrare un avviso di SmartScreen, perché il programma non ha un certificato commerciale per la firma del codice.
 
-**Non ancora supportati:** i keystore Java nel vecchio formato JKS e la creazione di nuove richieste (CSR).
+**Non ancora supportati:** i keystore Java nel vecchio formato JKS.
 
 ## Sicurezza e licenza
 

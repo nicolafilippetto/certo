@@ -1,26 +1,38 @@
 //! Scheda "Esito": la risposta immediata a "va tutto bene?".
 
 use super::theme::*;
+use super::request::Reminder;
 use super::{App, Tab, finding_row};
 use certo::algo::Class;
 use certo::analyze::{Identity, Level, Link, Origin, Revocation, Signature, Trust};
 use certo::info;
+use certo::request::Form;
 use eframe::egui::{self, RichText, Ui};
+use std::path::PathBuf;
 
 impl App {
     pub(super) fn verdict(&mut self, ui: &mut Ui) {
         let mut go = None;
         let mut newer = false;
+        let mut renew = false;
+        let mut open_key = None;
+        let mut forget = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             self.identity_picker(ui);
             if let Some(id) = self.report.identities.get(self.identity) {
-                card(ui, |ui| go = header(ui, id));
+                card(ui, |ui| header(ui, id, &mut go, &mut renew));
+                if let Some(r) = self.settings.requests.iter().find(|r| r.matches(&id.cert)) {
+                    card(ui, |ui| awaited(ui, r, id.key.is_some(), &mut open_key, &mut forget));
+                }
                 card(ui, |ui| {
                     for f in &id.findings {
                         finding_row(ui, f);
                     }
                     if !self.newer.is_empty() && ui.button(t!("Usa gli intermedi aggiornati", "Use the updated intermediates")).clicked() {
                         newer = true;
+                    }
+                    if id.findings.iter().any(|f| f.renew) && primary(ui, true, t!("Crea la nuova richiesta…", "Create the new request…")).clicked() {
+                        renew = true;
                     }
                 });
                 card(ui, |ui| chain(ui, id));
@@ -46,6 +58,16 @@ impl App {
         if newer {
             self.use_newer();
         }
+        if renew && let Some(id) = self.report.identities.get(self.identity) {
+            self.request.prefill(Form::from_cert(&id.cert));
+            self.tab = Tab::Request;
+        }
+        if let Some(path) = open_key {
+            self.open_paths(&[path]);
+        }
+        if let Some(fp) = forget {
+            self.forget_request(&fp);
+        }
     }
 
     /// Scelta del certificato quando ne sono stati caricati più d'uno.
@@ -67,8 +89,7 @@ impl App {
     }
 }
 
-fn header(ui: &mut Ui, id: &Identity) -> Option<Tab> {
-    let mut go = None;
+fn header(ui: &mut Ui, id: &Identity, go: &mut Option<Tab>, renew: &mut bool) {
     let level = id.level();
     ui.horizontal(|ui| {
         status_icon(ui, level, 34.0);
@@ -113,10 +134,43 @@ fn header(ui: &mut Ui, id: &Identity) -> Option<Tab> {
         ui.end_row();
     });
     ui.add_space(4.0);
-    if ui.button(t!("Esporta…", "Export…")).clicked() {
-        go = Some(Tab::Export);
+    ui.horizontal(|ui| {
+        if ui.button(t!("Esporta…", "Export…")).clicked() {
+            *go = Some(Tab::Export);
+        }
+        // Se è da rifare, il pulsante sta già sotto gli avvisi.
+        let offered = id.findings.iter().any(|f| f.renew);
+        if !offered && (!info::is_ca(&id.cert) || id.chain.len() == 1 && info::is_self_issued(&id.cert)) {
+            let r = ui.button(t!("Prepara il rinnovo…", "Prepare the renewal…"));
+            *renew |= r
+                .on_hover_text(t!("Crea una nuova richiesta (CSR) con gli stessi nomi.", "Creates a new request (CSR) with the same names."))
+                .clicked();
+        }
+    });
+}
+
+/// Il certificato è quello di una richiesta creata con Certo.
+fn awaited(ui: &mut Ui, r: &Reminder, has_key: bool, open: &mut Option<PathBuf>, forget: &mut Option<String>) {
+    let date = info::format_unix(r.created);
+    ui.label(strong(t!("È il certificato che aspettavi", "This is the certificate you were waiting for"), 15.5));
+    ui.label(weak(t!("Richiesta creata il {date}.", "Request created on {date}.")));
+    if has_key {
+        ui.label(t!("La chiave è caricata: puoi esportare il PFX.", "The key is loaded: you can export the PFX."));
+        if ui.button(t!("Togli il promemoria", "Remove the reminder")).clicked() {
+            *forget = Some(r.fingerprint.clone());
+        }
+        return;
     }
-    go
+    let path = r.key_path();
+    let shown = path.display();
+    if path.exists() {
+        ui.label(t!("La chiave è in {shown}", "The key is in {shown}"));
+        if primary(ui, true, t!("Apri la chiave", "Open the key")).clicked() {
+            *open = Some(path);
+        }
+    } else {
+        ui.label(t!("La chiave era in {shown}, ma ora non c'è: se l'hai spostata, trascinala qui.", "The key was in {shown} but is no longer there: if you moved it, drop it here."));
+    }
 }
 
 fn chain(ui: &mut Ui, id: &Identity) {
@@ -181,7 +235,7 @@ fn link(ui: &mut Ui, i: usize, l: &Link, role: &str) {
 fn host_test(ui: &mut Ui, id: &Identity, host: &mut String) {
     ui.horizontal(|ui| {
         ui.label(t!("Va bene per il sito", "Does it work for the site"));
-        let hint = "www.esempio.it";
+        let hint = t!("www.esempio.it", "www.example.com");
         ui.add(egui::TextEdit::singleline(host).hint_text(hint).desired_width(260.0));
         let h = host.trim();
         let h = h.split("://").last().unwrap_or(h).split('/').next().unwrap_or(h);
