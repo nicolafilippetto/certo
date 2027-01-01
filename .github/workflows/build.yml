@@ -58,10 +58,15 @@ jobs:
         shell: powershell
         run: .\tools\prova-windows.ps1
       - name: Installer
+        env:
+          INNO: "7.1.1"
+          INNO_SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
         run: |
-          choco upgrade innosetup -y --no-progress | Select-Object -Last 3
-          $iscc = Get-Item "C:\Program Files*\Inno Setup *\ISCC.exe" | Sort-Object { $_.VersionInfo.FileVersionRaw } | Select-Object -Last 1
-          & $iscc.FullName /Qp packaging\certo.iss
+          $f = "$env:RUNNER_TEMP\inno.exe"
+          Invoke-WebRequest "https://github.com/jrsoftware/issrc/releases/download/is-$($env:INNO -replace '\.', '_')/innosetup-$env:INNO-x64.exe" -OutFile $f
+          if ((Get-FileHash $f).Hash -ne $env:INNO_SHA256) { throw "Inno Setup: impronta diversa da quella attesa" }
+          Start-Process $f "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=$env:RUNNER_TEMP\inno" -Wait
+          & "$env:RUNNER_TEMP\inno\ISCC.exe" /Qp packaging\certo.iss
       - name: Prova dell'installer (installazione, avvio, disinstallazione)
         shell: powershell
         run: .\tools\prova-setup.ps1
