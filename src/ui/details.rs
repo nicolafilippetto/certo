@@ -28,7 +28,7 @@ pub fn kind_and_title(o: &Object) -> (String, String) {
         }
         Object::Key(k) => (t!("Chiave privata", "Private key"), info::key_algo(k).name),
         Object::PublicKey(k) => (t!("Chiave pubblica", "Public key"), info::key_algo(k).name),
-        Object::Csr(r) => (t!("Richiesta (CSR)", "Request (CSR)"), info::short_name(r.subject_name())),
+        Object::Csr(r) => (t!("Richiesta (CSR)", "Request (CSR)"), info::csr_title(r)),
         Object::Crl(c) => (t!("Elenco revoche (CRL)", "Revocation list (CRL)"), info::short_name(c.issuer_name())),
     }
 }
@@ -114,6 +114,7 @@ impl App {
         let cache = self.details.as_ref().expect("appena creata");
         let (kind, title) = kind_and_title(&item.object);
         let mut failed = None;
+        let mut saved = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             card(ui, |ui| {
                 let color = kind_color(ui, &item.object);
@@ -138,9 +139,11 @@ impl App {
                         if ui.button(label).clicked() {
                             let name = format!("{}.{ext}", export::file_name(&title));
                             if let Some(p) = self.dialog().set_file_name(name).save_file()
-                                && let Err(e) = std::fs::write(p, bytes)
                             {
-                                failed = Some(e.to_string());
+                                match std::fs::write(&p, bytes) {
+                                    Ok(()) => saved = p.file_name().map(|n| (item.id, n.to_string_lossy().into_owned())),
+                                    Err(e) => failed = Some(e.to_string()),
+                                }
                             }
                         }
                     }
@@ -172,6 +175,9 @@ impl App {
                 });
             }
         });
+        if let Some((id, file)) = saved {
+            self.mark_saved(id, &file);
+        }
         if let Some(e) = failed {
             self.say(certo::analyze::Level::Error, t!("Salvataggio non riuscito: {e}", "Could not save: {e}"));
         }

@@ -1,17 +1,16 @@
-//! "Crea": richieste (CSR) e certificati autofirmati, con una chiave nuova o già caricata.
+//! La bozza di una richiesta (CSR) o di un certificato autofirmato. Sta nell'elenco a
+//! sinistra; una volta creata diventa un elemento come gli altri, da salvare con "Esporta".
 
-use super::export::password_row;
 use super::theme::*;
 use super::{App, Event, Tab};
 use certo::analyze::{Fp, Level};
 use certo::info;
 use certo::load::{Found, Object};
-use certo::request::{self, Created, Form, KeyKind, MIN_PASSWORD, Output, key_fingerprint};
+use certo::request::{self, Created, Form, KeyKind, Output, key_fingerprint};
 use eframe::egui::{self, Ui};
 use openssl::x509::X509Ref;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
-use zeroize::Zeroizing;
+use std::path::PathBuf;
 
 /// Nessun segreto: solo dove si trova la chiave e come riconoscere il certificato.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -40,46 +39,51 @@ impl Reminder {
 }
 
 pub struct State {
+    /// C'è una bozza nell'elenco.
+    pub open: bool,
+    /// Porta il cursore sul nome.
+    pub focus: bool,
     form: Form,
     self_signed: bool,
     days: u32,
     /// Usa questa chiave già caricata invece di crearne una.
     key: Option<Fp>,
     company: bool,
-    password: Zeroizing<String>,
-    repeat: Zeroizing<String>,
-    show: bool,
     working: bool,
-    result: Option<Result<Box<Created>, String>>,
-    reminder_error: Option<String>,
+    error: Option<String>,
 }
 
 impl Default for State {
     fn default() -> Self {
         State {
+            open: false,
+            focus: false,
             form: Default::default(),
             self_signed: false,
             days: 365,
             key: None,
             company: false,
-            password: Default::default(),
-            repeat: Default::default(),
-            show: false,
             working: false,
-            result: None,
-            reminder_error: None,
+            error: None,
         }
     }
 }
 
 impl State {
     pub fn use_key(&mut self, id: Fp) {
-        *self = State { key: Some(id), ..Default::default() };
+        *self = State { open: true, key: Some(id), ..Default::default() };
     }
 
     pub fn prefill(&mut self, form: Form) {
         let company = !form.organization.is_empty();
-        *self = State { form, company, ..Default::default() };
+        *self = State { open: true, form, company, ..Default::default() };
+    }
+
+    /// Come appare nell'elenco: tipo e nome scritto finora.
+    pub fn title(&self) -> (String, String) {
+        let kind = if self.self_signed { t!("Autofirmato", "Self-signed") } else { t!("Richiesta (CSR)", "Request (CSR)") };
+        let name = self.form.name.trim();
+        (kind, if name.is_empty() { t!("Nuovo certificato", "New certificate") } else { name.to_string() })
     }
 }
 
@@ -87,59 +91,56 @@ impl App {
     pub(super) fn request_tab(&mut self, ui: &mut Ui) {
         let mut start = false;
         let mut close = false;
-        let mut again = false;
-        let mut forget = None;
-        let mut open = false;
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            if let Some(Ok(c)) = &self.request.result {
-                let c = c.clone();
-                card(ui, |ui| done(ui, &c, self.request.reminder_error.as_deref(), &mut again, &mut close, &mut open));
-            } else {
-                self.form(ui, &mut start, &mut close);
-            }
-            if !self.settings.requests.is_empty() {
-                card(ui, |ui| {
-                    ui.label(strong(t!("Richieste in attesa del certificato", "Requests waiting for a certificate"), 15.5));
-                    for r in &self.settings.requests {
-                        ui.horizontal(|ui| {
-                            ui.label(&r.name);
-                            ui.label(small(info::format_unix(r.created)));
-                            let path = r.key_path();
-                            if !path.exists() {
-                                let c = level_color(ui, Level::Warning);
-                                chip(ui, &t!("chiave non trovata", "key not found"), c);
-                            }
-                            let shown = path.display().to_string();
-                            if path.exists() && ui.small_button(t!("Mostra la chiave", "Show the key")).on_hover_text(&shown).clicked() {
-                                super::desktop::show_in_folder(&path);
-                            }
-                            if ui
-                                .small_button(t!("Dimentica", "Forget"))
-                                .on_hover_text(t!("Toglie solo il promemoria: i file restano.", "Only removes the reminder: the files stay."))
-                                .clicked()
-                            {
-                                forget = Some(r.fingerprint.clone());
-                            }
-                        });
-                    }
-                    ui.label(small(t!("Quando arriva il certificato, trascinalo qui: Certo lo riconosce.", "When the certificate arrives, drop it here: Certo recognizes it.")));
-                });
-            }
-        });
+        ui.label(strong(t!("Nuovo certificato", "New certificate"), 19.0));
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.form(ui, &mut start, &mut close));
         if start {
             self.start_request(ui.ctx());
         }
-        if open && let Some(Ok(c)) = self.request.result.take() {
-            self.open_created(c);
-        }
-        if again || close {
-            self.request = Default::default();
-        }
         if close {
+            self.close_draft();
+        }
+    }
+
+    pub(super) fn close_draft(&mut self) {
+        self.request = Default::default();
+        if self.tab == Tab::Request {
             self.tab = Tab::Verdict;
         }
+    }
+
+    /// Le richieste di cui l'utente ha voluto il promemoria.
+    pub(super) fn reminders_dialog(&mut self, ctx: &egui::Context) {
+        let mut forget = None;
+        let m = egui::Modal::new(egui::Id::unique("reminders")).show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.label(strong(t!("Richieste in attesa del certificato", "Requests waiting for a certificate"), 18.0));
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for r in &self.settings.requests {
+                    let path = r.key_path();
+                    ui.horizontal(|ui| {
+                        ui.label(&r.name);
+                        ui.label(small(info::format_unix(r.created)));
+                        if !path.exists() {
+                            let c = level_color(ui, Level::Warning);
+                            chip(ui, &t!("chiave non trovata", "key not found"), c);
+                        } else if ui.small_button(t!("Mostra la chiave", "Show the key")).on_hover_text(path.display().to_string()).clicked() {
+                            super::desktop::show_in_folder(&path);
+                        }
+                        let hint = t!("Toglie solo il promemoria: i file restano.", "Only removes the reminder: the files stay.");
+                        if ui.small_button(t!("Dimentica", "Forget")).on_hover_text(hint).clicked() {
+                            forget = Some(r.fingerprint.clone());
+                        }
+                    });
+                }
+            });
+            ui.label(small(t!("Quando arriva il certificato, trascinalo nella finestra: Certo lo riconosce.", "When the certificate arrives, drop it in the window: Certo recognizes it.")));
+            ui.button(t!("Chiudi", "Close")).clicked()
+        });
         if let Some(fp) = forget {
             self.forget_request(&fp);
+        }
+        if m.inner || m.should_close() || self.settings.requests.is_empty() {
+            self.reminders = false;
         }
     }
 
@@ -172,7 +173,10 @@ impl App {
                 });
             });
             card(ui, |ui| {
-                field(ui, &t!("Nome del sito o server", "Site or server name"), &mut st.form.name, &t!("www.esempio.it", "www.example.com"), 380.0);
+                let name = field(ui, &t!("Nome del sito o server", "Site or server name"), &mut st.form.name, &t!("www.esempio.it", "www.example.com"), 380.0);
+                if std::mem::take(&mut st.focus) {
+                    name.request_focus();
+                }
                 ui.horizontal_top(|ui| {
                     label(ui, &t!("Altri nomi", "Other names"));
                     let hint = t!("esempio.it\nmail.esempio.it", "example.com\nmail.example.com");
@@ -230,39 +234,20 @@ impl App {
                     Some(_) => t!("È la chiave che hai già caricato: Certo non la modifica e non la riscrive.", "The key you already loaded: Certo does not change or rewrite it."),
                     None => st.form.kind.hint(),
                 });
-                let new_key = chosen.is_none();
-                let help = if new_key {
-                    t!("Conservala: senza, la chiave è inutilizzabile. Certo non la salva.", "Keep it safe: without it the key is useless. Certo does not save it.")
-                } else {
-                    t!("Non serve: la chiave esiste già.", "Not needed: the key already exists.")
-                };
-                password_row(ui, new_key, &mut st.password, &mut st.show, &help);
-                ui.add_enabled_ui(new_key && !st.show, |ui| {
-                    ui.horizontal(|ui| {
-                        label(ui, &t!("Ripeti la password", "Repeat the password"));
-                        ui.add(egui::TextEdit::singleline(&mut *st.repeat).password(true).desired_width(220.0));
-                    });
-                });
-                let remember = new_key && !st.self_signed;
-                let mut off = false;
-                let value = if remember { &mut self.settings.remember_requests } else { &mut off };
-                ui.add_enabled(remember, egui::Checkbox::new(value, t!("Ricordami questa richiesta", "Remember this request"))).on_hover_text(t!(
-                    "Salva in certo.json, accanto all'app, solo nome, data e posizione della chiave. Mai la chiave o la password.",
-                    "Saves only the name, date and key location in certo.json, next to the app. Never the key or the password."
-                ));
                 ui.separator();
-                let problem = chosen.and_then(|k| k.2.clone()).or_else(|| problem(st, new_key));
+                let checked = if st.company { st.form.check() } else { st.form.names() };
+                let problem = chosen.and_then(|k| k.2.clone()).or_else(|| checked.err());
                 ui.horizontal(|ui| {
-                    let text = t!("Crea e salva in una cartella…", "Create and save to a folder…");
-                    *start = primary(ui, problem.is_none() && !st.working, text).clicked();
+                    *start = primary(ui, problem.is_none() && !st.working, t!("Crea", "Create")).clicked();
                     *close = ui.button(t!("Annulla", "Cancel")).clicked();
                     if st.working {
                         ui.spinner();
-                    } else if let Some(p) = problem {
-                        ui.add(egui::Label::new(weak(p)).truncate());
+                    } else {
+                        let next = t!("Poi lo salvi da «Esporta».", "You will save it from “Export”.");
+                        ui.add(egui::Label::new(weak(problem.unwrap_or(next))).truncate());
                     }
                 });
-                if let Some(Err(e)) = &st.result {
+                if let Some(e) = &st.error {
                     ui.colored_label(level_color(ui, Level::Error), t!("Non riuscito: {e}", "Failed: {e}"));
                 }
             });
@@ -270,56 +255,55 @@ impl App {
     }
 
     fn start_request(&mut self, ctx: &egui::Context) {
-        let title = t!("Dove salvo i file?", "Where should the files go?");
-        let Some(dir) = self.dialog().set_title(title).pick_folder() else { return };
-        self.folder = Some(dir.clone());
         let st = &mut self.request;
         st.working = true;
-        st.result = None;
+        st.error = None;
         let mut form = st.form.clone();
         if !st.company {
             form = Form { name: form.name, others: form.others, kind: form.kind, ..Default::default() };
         }
         let output = if st.self_signed { Output::SelfSigned { days: st.days } } else { Output::Request };
-        let password = st.password.clone();
         let key = self.ws.items.iter().find_map(|i| match &i.object {
             Object::Key(k) if Some(i.id) == self.request.key => Some(k.clone()),
             _ => None,
         });
         self.spawn(ctx, move |tx| {
-            let _ = tx.send(Event::Request(request::create(&form, output, key, &password, &dir).map(Box::new)));
+            let _ = tx.send(Event::Request(request::create(&form, output, key).map(Box::new)));
         });
     }
 
+    /// La bozza diventa un elemento dell'elenco, con la sua chiave.
     pub(super) fn request_done(&mut self, r: Result<Box<Created>, String>) {
-        self.request.working = false;
-        if let Ok(c) = &r {
-            self.request.password = Default::default();
-            self.request.repeat = Default::default();
-            if let (true, None, Some(key)) = (self.settings.remember_requests, &c.cert, &c.key_path) {
-                self.settings.requests.push(Reminder {
-                    name: c.name.clone(),
-                    created: info::now(),
-                    key: key.clone(),
-                    fingerprint: c.fingerprint.clone(),
-                });
-                self.request.reminder_error = self.save_settings().err();
-            }
+        if !std::mem::take(&mut self.request.working) {
+            return; // annullata nel frattempo
         }
-        self.request.result = Some(r);
-    }
-
-    /// Porta il certificato autofirmato appena creato, con la sua chiave, in "Esporta".
-    fn open_created(&mut self, c: Box<Created>) {
-        let Some(cert) = c.cert else { return };
-        let file = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.add(&file(&c.path), vec![Found { object: Object::Cert(cert), alias: None }]);
-        if let Some(p) = &c.key_path {
-            self.add(&file(p), vec![Found { object: Object::Key(c.key), alias: None }]);
+        let c = match r {
+            Ok(c) => *c,
+            Err(e) => {
+                self.request.error = Some(e);
+                return;
+            }
+        };
+        let id = c.object.id();
+        let objects = [Some(c.object), c.key.map(Object::Key)];
+        let source = t!("creato con Certo", "created with Certo");
+        for object in objects.into_iter().flatten() {
+            self.unsaved.push(object.id());
+            self.ws.add(&source, vec![Found { object, alias: None }]);
         }
         self.request = Default::default();
+        self.export = super::export::State::created();
         self.refresh();
+        self.show(id);
         self.tab = Tab::Export;
+    }
+
+    /// Dopo il salvataggio, se l'utente l'ha chiesto: nessun segreto, solo dove sta la chiave.
+    pub(super) fn remember_request(&mut self, name: String, key: PathBuf, fingerprint: String) {
+        self.settings.requests.push(Reminder { name, created: info::now(), key, fingerprint });
+        if let Err(e) = self.save_settings() {
+            self.say(Level::Warning, t!("Promemoria non salvato: {e}", "Reminder not saved: {e}"));
+        }
     }
 
     pub(super) fn forget_request(&mut self, fingerprint: &str) {
@@ -330,79 +314,10 @@ impl App {
     }
 }
 
-/// Cosa manca per poter creare i file.
-fn problem(st: &State, new_key: bool) -> Option<String> {
-    let checked = if st.company { st.form.check() } else { st.form.names() };
-    if let Err(e) = checked {
-        return Some(e);
-    }
-    if !new_key {
-        return None;
-    }
-    if st.password.chars().count() < MIN_PASSWORD {
-        return Some(t!("Scegli una password di almeno {MIN_PASSWORD} caratteri.", "Choose a password of at least {MIN_PASSWORD} characters."));
-    }
-    (!st.show && st.password != st.repeat).then(|| t!("Le due password non coincidono.", "The two passwords do not match."))
-}
-
-fn field(ui: &mut Ui, name: &str, value: &mut String, hint: &str, width: f32) {
+fn field(ui: &mut Ui, name: &str, value: &mut String, hint: &str, width: f32) -> egui::Response {
     ui.horizontal(|ui| {
         label(ui, name);
-        ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(width));
-    });
-}
-
-fn done(ui: &mut Ui, c: &Created, reminder_error: Option<&str>, again: &mut bool, close: &mut bool, open: &mut bool) {
-    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let file = name(&c.path);
-    let self_signed = c.cert.is_some();
-    ui.horizontal(|ui| {
-        status_icon(ui, Level::Ok, 28.0);
-        ui.label(strong(if self_signed {
-            t!("Certificato autofirmato pronto per «{0}»", "Self-signed certificate ready for “{0}”", c.name)
-        } else {
-            t!("Richiesta pronta per «{0}»", "Request ready for “{0}”", c.name)
-        }, 19.0));
-    });
-    let dir = c.path.parent().unwrap_or(Path::new("")).display();
-    ui.label(weak(t!("File salvati in {dir}", "Files saved in {dir}")));
-    ui.add_space(4.0);
-    let key = c.key_path.as_deref().map(name);
-    let mut steps = Vec::new();
-    if self_signed {
-        steps.push(t!("Premi «Esporta» e scegli il formato per il tuo server: PFX, Nginx e altri.", "Press “Export” and choose the format for your server: PFX, Nginx and more."));
-        steps.push(t!(
-            "Sui PC che si collegano installa «{file}» fra le «Autorità di certificazione radice attendibili»: così spariscono gli avvisi.",
-            "On connecting PCs, install “{file}” under “Trusted Root Certification Authorities” to remove the warnings."
-        ));
-        if let Some(key) = key {
-            steps.push(t!("Conserva «{key}» e la password. La chiave non va installata sui PC né data ad altri.", "Keep “{key}” and the password. Do not install the key on PCs or give it to anyone."));
-        }
-    } else {
-        steps.push(t!("Manda «{file}» alla tua CA, oppure incolla il testo nel suo sito.", "Send “{file}” to your CA, or paste the text into its website."));
-        steps.push(match key {
-            Some(key) => t!("Conserva «{key}» e la password. La chiave non va data a nessuno, nemmeno alla CA.", "Keep “{key}” and the password. Never give the key to anyone, not even the CA."),
-            None => t!("Conserva la chiave che hai usato. Non va data a nessuno, nemmeno alla CA.", "Keep the key you used. Never give it to anyone, not even the CA."),
-        });
-        steps.push(t!("Quando arriva il certificato, trascinalo qui insieme alla chiave: Certo crea il PFX.", "When the certificate arrives, drop it here with the key: Certo creates the PFX."));
-    }
-    for (n, s) in steps.iter().enumerate() {
-        ui.label(format!("{}.  {s}", n + 1));
-    }
-    if let Some(e) = reminder_error {
-        ui.colored_label(level_color(ui, Level::Warning), t!("Promemoria non salvato: {e}", "Reminder not saved: {e}"));
-    }
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        if self_signed {
-            *open = primary(ui, true, t!("Esporta…", "Export…")).clicked();
-        } else if primary(ui, true, t!("Copia il testo della richiesta", "Copy the request text")).clicked() {
-            ui.ctx().copy_text(c.pem.clone());
-        }
-        if ui.button(t!("Apri cartella", "Open folder")).clicked() {
-            super::desktop::show_in_folder(&c.path);
-        }
-        *again = ui.button(t!("Creane un altro", "Create another")).clicked();
-        *close = ui.button(t!("Chiudi", "Close")).clicked();
-    });
+        ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(width))
+    })
+    .inner
 }

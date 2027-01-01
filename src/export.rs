@@ -123,13 +123,33 @@ impl OutFile {
         if self.secret {
             std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
         }
-        let mut f = o.open(dir.join(&self.name))?;
+        let path = dir.join(&self.name);
+        let mut f = o.open(&path)?;
         #[cfg(unix)]
         if self.secret {
             // Vale anche quando si sovrascrive un file che era leggibile da altri.
             f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         }
-        f.write_all(&self.bytes)
+        f.write_all(&self.bytes)?;
+        f.sync_all()?;
+        if std::fs::read(&path)? != self.bytes {
+            return Err(std::io::Error::other(t!("il file salvato è danneggiato", "the saved file is damaged")));
+        }
+        Ok(())
+    }
+}
+
+/// Aggiunge lo stesso numero a tutti i nomi, finché nella cartella sono tutti liberi:
+/// la chiave di un'altra richiesta non va mai sovrascritta.
+pub fn avoid_existing(dir: &std::path::Path, files: &mut [OutFile]) {
+    let numbered = |name: &str, n: u32| match name.rsplit_once('.') {
+        _ if n == 1 => name.to_string(),
+        Some((stem, ext)) => format!("{stem}-{n}.{ext}"),
+        None => format!("{name}-{n}"),
+    };
+    let free = (1..).find(|n| files.iter().all(|f| !dir.join(numbered(&f.name, *n)).exists())).unwrap_or(1);
+    for f in files {
+        f.name = numbered(&f.name, free);
     }
 }
 

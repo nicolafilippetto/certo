@@ -4,7 +4,7 @@ use crate::algo::{self, Class};
 use crate::info;
 use crate::load::{Found, Object};
 use crate::roots::{Source, TrustStore};
-use openssl::pkey::{HasPublic, PKeyRef};
+use openssl::pkey::{HasPublic, PKey, PKeyRef, Private};
 use openssl::stack::Stack;
 use openssl::x509::store::X509StoreBuilder;
 use openssl::x509::verify::X509VerifyFlags;
@@ -361,8 +361,10 @@ impl Workspace {
             ));
             return;
         }
-        // Le chiavi degli altri certificati non c'entrano: conta solo quella rimasta da sola.
-        let spare = self.items.iter().any(|i| matches!(&i.object, Object::Key(k) if !self.certs().any(|c| key_matches(k, c))));
+        // Non c'entrano le chiavi degli altri certificati né quelle in attesa della CA
+        // (con la loro CSR): conta solo una chiave rimasta da sola.
+        let requested = |k: &PKey<Private>| self.items.iter().any(|i| matches!(&i.object, Object::Csr(r) if r.public_key().is_ok_and(|p| p.public_eq(k))));
+        let spare = self.items.iter().any(|i| matches!(&i.object, Object::Key(k) if !self.certs().any(|c| key_matches(k, c)) && !requested(k)));
         if spare && !ca {
             out.push(Finding::new(
                 Level::Error,
@@ -393,15 +395,18 @@ impl Workspace {
             if seen.contains(&i.id) {
                 continue;
             }
-            let members = match &i.object {
+            let mut members = match &i.object {
                 Object::Key(k) => self.with_key(k),
                 _ => vec![i.id],
             };
+            // La richiesta per prima: ha il nome del sito.
+            let is_csr = |id: &Fp| self.items.iter().any(|o| o.id == *id && matches!(o.object, Object::Csr(_)));
+            members.sort_by_key(|id| !is_csr(id));
             seen.extend(&members);
             let damaged = self.items.iter().any(|o| {
                 members.contains(&o.id) && matches!(&o.object, Object::Csr(r) if !r.public_key().is_ok_and(|k| r.verify(&k).unwrap_or(false)))
             });
-            let csr = self.items.iter().any(|o| members.contains(&o.id) && matches!(o.object, Object::Csr(_)));
+            let csr = members.first().is_some_and(is_csr);
             let finding = match &i.object {
                 _ if damaged => Finding::new(
                     Level::Warning,

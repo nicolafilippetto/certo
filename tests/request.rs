@@ -1,6 +1,7 @@
 mod common;
 
 use certo::analyze::Workspace;
+use certo::export;
 use certo::info;
 use certo::load::{Object, load};
 use certo::request::*;
@@ -34,10 +35,18 @@ fn dalla_richiesta_al_certificato() {
     let ck = ec();
     let ca = Spec::new("CA", &ck, None, true).into_ca();
     for kind in KeyKind::ALL {
-        let c = create(&form(kind), Output::Request, None, password(), &d).unwrap();
-        let key_file = std::fs::read(c.key_path.as_ref().unwrap()).unwrap();
+        let c = create(&form(kind), Output::Request, None).unwrap();
+        let (Object::Csr(r), Some(new_key)) = (&c.object, &c.key) else { panic!() };
+        assert!(files(r, Some(new_key), &password()[..5]).is_err());
+        let mut out = files(r, Some(new_key), password()).unwrap();
+        export::avoid_existing(&d, &mut out);
+        assert_eq!(out.iter().map(|f| f.secret).collect::<Vec<_>>(), [true, false]);
+        for f in &out {
+            f.save(&d).unwrap();
+        }
+        let key_file = std::fs::read(d.join(&out[0].name)).unwrap();
         assert!(key_file.starts_with(b"-----BEGIN ENCRYPTED PRIVATE KEY"));
-        let csr = load(&std::fs::read(&c.path).unwrap(), None).unwrap();
+        let csr = load(&std::fs::read(d.join(&out[1].name)).unwrap(), None).unwrap();
         let Object::Csr(r) = &csr.objects[0].object else { panic!() };
         assert!(r.verify(&r.public_key().unwrap()).unwrap(), "{kind:?}");
         assert_eq!(info::short_name(r.subject_name()), NAMES[0]);
@@ -49,7 +58,7 @@ fn dalla_richiesta_al_certificato() {
         let mut k = load(&key_file, Some(password())).unwrap().objects;
         let Object::Key(key) = &k[0].object else { panic!() };
         let cert = Spec::new("www.esempio.it", key, Some(&ca), false).build();
-        assert_eq!(key_fingerprint(&info::cert_spki(&cert)), c.fingerprint);
+        assert_eq!(key_fingerprint(&info::cert_spki(&cert)), key_fingerprint(&new_key.public_key_to_der().unwrap()));
         assert_eq!(KeyKind::like(&cert), kind);
         let mut w = Workspace::default();
         w.add("c", vec![certo::load::Found { object: Object::Cert(cert), alias: None }]);
@@ -83,21 +92,18 @@ fn nomi() {
 
 #[test]
 fn dati_non_validi_e_nomi_lunghi() {
-    let d = dir("errori");
+    certo::init();
     let mut f = form(KeyKind::EcP384);
-    assert!(create(&f, Output::Request, None, &password()[..5], &d).is_err());
     f.country = "Italia".into();
-    assert!(create(&f, Output::Request, None, password(), &d).is_err());
-    assert!(create(&Form::default(), Output::Request, None, password(), &d).is_err());
-    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+    assert!(create(&f, Output::Request, None).is_err());
+    assert!(create(&Form::default(), Output::Request, None).is_err());
     // Oltre 64 caratteri il CN non è ammesso: il nome resta nei SAN.
     let long = format!("{}.{}.esempio.it", "a".repeat(40), "b".repeat(40));
     let f = Form { name: long.clone(), kind: KeyKind::EcP384, ..Default::default() };
-    let c = create(&f, Output::Request, None, password(), &d).unwrap();
-    let Object::Csr(r) = &load(c.pem.as_bytes(), None).unwrap().objects[0].object else { panic!() };
-    assert_eq!(info::csr_sans(r), [long]);
-    assert!(create(&f, Output::Request, None, password(), &d.join("inesistente")).is_err());
-    std::fs::remove_dir_all(&d).unwrap();
+    let c = create(&f, Output::Request, None).unwrap();
+    let Object::Csr(r) = &c.object else { panic!() };
+    assert_eq!(info::csr_sans(r), std::slice::from_ref(&long));
+    assert_eq!(info::csr_title(r), long);
 }
 
 #[test]
@@ -111,41 +117,54 @@ fn rinnovo_con_gli_stessi_dati() {
 
 #[test]
 fn autofirmati() {
-    let d = dir("auto");
+    certo::init();
     for kind in KeyKind::ALL {
-        let c = create(&form(kind), Output::SelfSigned { days: 365 }, None, password(), &d).unwrap();
-        let Object::Cert(x) = &load(&std::fs::read(&c.path).unwrap(), None).unwrap().objects[0].object else { panic!() };
-        assert!(x.verify(&c.key).unwrap(), "{kind:?}");
+        let c = create(&form(kind), Output::SelfSigned { days: 365 }, None).unwrap();
+        let (Object::Cert(x), Some(key)) = (&c.object, c.key) else { panic!() };
+        assert!(x.verify(&key).unwrap(), "{kind:?}");
         assert_eq!(info::sans(x.subject_alt_names()), NAMES);
         assert!(!info::is_ca(x));
         let mut w = Workspace::default();
-        w.add("c", vec![certo::load::Found { object: Object::Cert(c.cert.unwrap()), alias: None }]);
-        w.add("k", vec![certo::load::Found { object: Object::Key(c.key), alias: None }]);
+        w.add("c", vec![certo::load::Found { object: c.object, alias: None }]);
+        w.add("k", vec![certo::load::Found { object: Object::Key(key), alias: None }]);
         let id = w.analyze(&TrustStore::default()).identities.remove(0);
         assert!(id.key.is_some());
         assert!(id.findings.iter().any(|f| f.title == "Certificato autofirmato"), "{:?}", id.findings);
         assert!(id.findings.iter().any(|f| f.title.starts_with("Valido per altri 36")), "{:?}", id.findings);
         assert!(!id.findings.iter().any(|f| f.level == certo::analyze::Level::Error), "{:?}", id.findings);
     }
-    std::fs::remove_dir_all(&d).unwrap();
 }
 
 #[test]
 fn con_una_chiave_gia_esistente() {
-    let d = dir("esistente");
+    certo::init();
     for key in [rsa(2048), ec()] {
-        let c = create(&form(KeyKind::default()), Output::Request, Some(key.clone()), password(), &d).unwrap();
-        assert!(c.key_path.is_none());
-        let Object::Csr(r) = &load(c.pem.as_bytes(), None).unwrap().objects[0].object else { panic!() };
+        let c = create(&form(KeyKind::default()), Output::Request, Some(key.clone())).unwrap();
+        assert!(c.key.is_none());
+        let Object::Csr(r) = &c.object else { panic!() };
         assert!(r.verify(&key).unwrap());
+        // Si salva solo la CSR: la chiave non viene riscritta.
+        assert_eq!(files(r, None, "").unwrap().len(), 1);
     }
-    // Solo le due CSR: la chiave non viene riscritta.
-    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
-    let short = create(&form(KeyKind::default()), Output::Request, Some(rsa(1024)), password(), &d);
+    let short = create(&form(KeyKind::default()), Output::Request, Some(rsa(1024)));
     assert!(short.err().unwrap().contains("troppo corta"));
     let kem = openssl::pkey::PKey::generate_x25519().unwrap();
-    assert!(create(&form(KeyKind::default()), Output::Request, Some(kem), password(), &d).is_err());
-    std::fs::remove_dir_all(&d).unwrap();
+    assert!(create(&form(KeyKind::default()), Output::Request, Some(kem)).is_err());
+}
+
+/// Chi prepara il rinnovo ha in elenco la chiave nuova: il vecchio certificato non c'entra.
+#[test]
+fn rinnovo_senza_falsi_errori() {
+    certo::init();
+    let old = Spec::new("www.esempio.it", &rsa(2048), None, false).build();
+    let c = create(&Form::from_cert(&old), Output::Request, None).unwrap();
+    let mut w = Workspace::default();
+    for object in [Object::Cert(old), c.object, Object::Key(c.key.unwrap())] {
+        w.add("x", vec![certo::load::Found { object, alias: None }]);
+    }
+    let r = w.analyze(&TrustStore::default());
+    assert!(!r.identities[0].findings.iter().any(|f| f.title.contains("non corrisponde")));
+    assert_eq!((r.loose.len(), r.loose[0].members.len()), (1, 2));
 }
 
 #[test]
@@ -175,12 +194,18 @@ fn formati_della_chiave() {
 #[ignore]
 fn letti_da_openssl_esterno() {
     let d = dir("cli");
-    let c = create(&form(KeyKind::Rsa2048), Output::Request, None, password(), &d).unwrap();
+    let c = create(&form(KeyKind::Rsa2048), Output::Request, None).unwrap();
+    let Object::Csr(r) = &c.object else { panic!() };
+    let out = files(r, c.key.as_ref(), password()).unwrap();
+    for f in &out {
+        f.save(&d).unwrap();
+    }
+    let paths: Vec<_> = out.iter().map(|f| d.join(&f.name)).collect();
     let run = |args: &[&str]| {
         let o = std::process::Command::new("openssl").args(args).output().unwrap();
         (o.status.success(), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned())
     };
-    let (csr, key) = (c.path.to_str().unwrap(), c.key_path.as_ref().unwrap().to_str().unwrap());
+    let (csr, key) = (paths[1].to_str().unwrap(), paths[0].to_str().unwrap());
     let (ok, text) = run(&["req", "-in", csr, "-verify", "-noout", "-text"]);
     assert!(ok && text.contains("verify OK") && text.contains("DNS:mail.esempio.it, IP Address:192.168.1.10"), "{text}");
     let (ok, text) = run(&["pkey", "-in", key, "-passin", &format!("pass:{}", password()), "-noout", "-check"]);

@@ -64,6 +64,14 @@ enum Update {
     Failed(update::Manifest, String),
 }
 
+/// Cosa stava facendo l'utente quando si è scoperto che qualcosa non è salvato.
+enum Leave {
+    Close,
+    Restart,
+    Clear,
+    Remove(Fp),
+}
+
 struct Message {
     level: Level,
     text: String,
@@ -79,6 +87,10 @@ pub struct App {
     selected: Option<Fp>,
     /// Da mettere in primo piano al prossimo `refresh`.
     added: Vec<Fp>,
+    /// Creati con Certo e non ancora salvati: esistono solo qui.
+    unsaved: Vec<Fp>,
+    leave: Option<Leave>,
+    reminders: bool,
     reveal: bool,
     /// Quante volte è stato incollato del testo, per distinguere gli elementi.
     pasted: usize,
@@ -121,6 +133,9 @@ impl App {
             group: 0,
             selected: None,
             added: vec![],
+            unsaved: vec![],
+            leave: None,
+            reminders: false,
             reveal: false,
             pasted: 0,
             pending: vec![],
@@ -249,6 +264,7 @@ impl App {
         self.group = find(&|m| main.is_some() && m.first() == main.as_ref())
             .or_else(|| find(&|m| self.selected.is_some_and(|s| m.contains(&s))))
             .unwrap_or(0);
+        self.unsaved.retain(|u| self.ws.items.iter().any(|i| i.id == *u));
         // Ciò che è appena arrivato va in primo piano, se non è già nel gruppo scelto.
         let added = std::mem::take(&mut self.added);
         let new = |m: &[Fp]| m.iter().any(|i| added.contains(i));
@@ -263,6 +279,26 @@ impl App {
         }
         self.details = None;
         self.export.invalidate();
+    }
+
+    /// Sceglie un elemento, restando se possibile nel gruppo attuale.
+    fn show(&mut self, id: Fp) {
+        if !self.members().contains(&id) {
+            self.group = self.report.groups().position(|(m, _)| m.contains(&id)).unwrap_or(0);
+        }
+        self.selected = Some(id);
+        self.reveal = true;
+        self.export.invalidate();
+    }
+
+    /// Un elemento creato con Certo ora è in un file.
+    fn mark_saved(&mut self, id: Fp, file: &str) {
+        if self.unsaved.contains(&id) {
+            self.unsaved.retain(|u| *u != id);
+            if let Some(i) = self.ws.items.iter_mut().find(|i| i.id == id) {
+                i.source = file.into();
+            }
+        }
     }
 
     /// Gli elementi del gruppo scelto.
@@ -418,11 +454,13 @@ impl App {
                 .on_hover_text(t!("Una richiesta (CSR) da mandare alla CA o un certificato autofirmato", "A request (CSR) to send to the CA or a self-signed certificate"))
                 .clicked()
             {
+                self.request.open = true;
+                self.request.focus = true;
+                self.reveal = true;
                 self.tab = Tab::Request;
             }
-            let has = !self.ws.items.is_empty();
-            if has && ui.button(t!("Svuota", "Clear")).clicked() {
-                self.clear();
+            if self.has_list() && ui.button(t!("Svuota", "Clear")).clicked() {
+                if self.unsaved.is_empty() { self.clear() } else { self.leave = Some(Leave::Clear) }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button(t!("Opzioni", "Options"), |ui| self.options(ui));
@@ -441,6 +479,10 @@ impl App {
                 }
             });
         });
+    }
+
+    fn has_list(&self) -> bool {
+        !self.ws.items.is_empty() || self.request.open
     }
 
     fn options(&mut self, ui: &mut Ui) {
@@ -474,6 +516,11 @@ impl App {
             self.check_update(ui.ctx(), true);
             ui.close();
         }
+        let n = self.settings.requests.len();
+        if n > 0 && ui.button(t!("Richieste in attesa: {n}", "Pending requests: {n}")).clicked() {
+            self.reminders = true;
+            ui.close();
+        }
         if ui.button(t!("Informazioni", "About")).clicked() {
             self.about = true;
             ui.close();
@@ -487,6 +534,7 @@ impl App {
     fn update_bar(&mut self, ui: &mut Ui) {
         let mut start = None;
         let mut dismiss = false;
+        let mut restart = false;
         ui.horizontal(|ui| match &self.update {
             Update::None => {}
             Update::Available(m) => {
@@ -504,12 +552,7 @@ impl App {
             }
             Update::Restart(v) => {
                 ui.label(t!("Certo {v} è pronto. Firma verificata.", "Certo {v} is ready. Signature verified."));
-                if primary(ui, true, t!("Riavvia ora", "Restart now")).clicked()
-                    && let Some(exe) = update::program()
-                    && std::process::Command::new(exe).spawn().is_ok()
-                {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-                }
+                restart = primary(ui, true, t!("Riavvia ora", "Restart now")).clicked();
                 dismiss = ui.button(t!("Più tardi", "Later")).clicked();
             }
             Update::Failed(m, e) => {
@@ -526,7 +569,73 @@ impl App {
             self.start_update(ui.ctx(), m);
         } else if dismiss {
             self.update = Update::None;
+        } else if restart {
+            if self.unsaved.is_empty() { restart_app(ui.ctx()) } else { self.leave = Some(Leave::Restart) }
         }
+    }
+
+    /// Ciò che è stato creato e non salvato andrebbe perso: prima si chiede.
+    fn leave_dialog(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.unsaved.is_empty() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.leave = Some(Leave::Close);
+        }
+        let Some(leave) = &self.leave else { return };
+        let lost: Vec<&Item> = self
+            .ws
+            .items
+            .iter()
+            .filter(|i| self.unsaved.contains(&i.id) && !matches!(leave, Leave::Remove(id) if *id != i.id))
+            .collect();
+        let key = lost.iter().any(|i| matches!(i.object, Object::Key(_)));
+        let (mut back, mut go) = (false, false);
+        let m = egui::Modal::new(egui::Id::unique("leave")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.label(strong(t!("Non l'hai ancora salvato", "Not saved yet"), 18.0));
+            for i in &lost {
+                let (kind, title) = details::kind_and_title(&i.object);
+                ui.label(format!("{kind} · {title}"));
+            }
+            ui.label(if key {
+                t!("La chiave privata esiste solo qui: se la perdi, la richiesta o il certificato creati con lei diventano inutilizzabili.", "The private key only exists here: if you lose it, the request or certificate created with it becomes useless.")
+            } else {
+                t!("Esiste solo qui: se continui va perso.", "It only exists here: it will be lost if you continue.")
+            });
+            ui.horizontal(|ui| {
+                back = primary(ui, true, t!("Torna a salvare", "Go back and save")).clicked();
+                go = ui.button(t!("Continua senza salvare", "Continue without saving")).clicked();
+            });
+        });
+        if go {
+            match self.leave.take() {
+                Some(Leave::Close) => {
+                    self.unsaved.clear();
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                Some(Leave::Restart) => {
+                    self.unsaved.clear();
+                    restart_app(ctx);
+                }
+                Some(Leave::Clear) => self.clear(),
+                Some(Leave::Remove(id)) => self.remove(id),
+                None => {}
+            }
+        } else if back {
+            // Dalla richiesta si salva anche la sua chiave.
+            let first = lost.iter().find(|i| matches!(i.object, Object::Csr(_))).or(lost.first()).map(|i| i.id);
+            self.leave = None;
+            if let Some(id) = first {
+                self.show(id);
+                self.tab = Tab::Export;
+            }
+        } else if m.should_close() {
+            self.leave = None;
+        }
+    }
+
+    fn remove(&mut self, id: Fp) {
+        self.ws.remove(&id);
+        if self.ws.items.is_empty() && !self.request.open { self.clear() } else { self.refresh() }
     }
 
     fn file_list(&mut self, ui: &mut Ui) {
@@ -535,23 +644,54 @@ impl App {
         let mut select = None;
         let certs = self.report.identities.len();
         let reveal = std::mem::take(&mut self.reveal);
+        let drafting = self.tab == Tab::Request;
+        let mut draft = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            if self.request.open {
+                ui.label(small(t!("IN CREAZIONE", "BEING CREATED")));
+                let (kind, title) = self.request.title();
+                let color = accent(ui);
+                let row = Row { kind, color, title, icon: Some(Level::Info), on: drafting, ..Default::default() };
+                let r = list_card(ui, drafting, |ui| draft = list_row(ui, "draft", row));
+                if drafting && reveal {
+                    r.scroll_to_me(None);
+                }
+            }
             for (n, (members, level)) in self.report.groups().enumerate() {
                 if n == 0 && certs > 0 {
                     ui.label(small(t!("CERTIFICATI", "CERTIFICATES")));
                 } else if n == certs {
                     ui.label(small(t!("SENZA CERTIFICATO", "WITHOUT A CERTIFICATE")));
                 }
-                let chosen = n == self.group;
-                let line = if chosen { accent(ui) } else { border(ui) };
-                let card = egui::Frame::new().fill(card_fill(ui)).stroke(Stroke::new(1.0, line)).corner_radius(8).inner_margin(4).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 1.0;
+                let chosen = n == self.group && !drafting;
+                let card = list_card(ui, chosen, |ui| {
                     let items = members.iter().filter_map(|id| self.ws.items.iter().find(|i| i.id == *id));
-                    let mut main = None;
-                    for item in items {
-                        let on = chosen && self.selected == Some(item.id);
-                        match list_row(ui, n, item, *main.get_or_insert(item.id) == item.id, level, on) {
+                    for (k, item) in items.enumerate() {
+                        let (kind, title) = details::kind_and_title(&item.object);
+                        let source = if self.unsaved.contains(&item.id) {
+                            RichText::new(t!("da salvare", "not saved")).small().color(level_color(ui, Level::Warning))
+                        } else {
+                            small(&item.source)
+                        };
+                        let mut row = Row {
+                            kind,
+                            color: details::kind_color(ui, &item.object),
+                            title,
+                            icon: (k == 0).then_some(level),
+                            on: chosen && self.selected == Some(item.id),
+                            hover: item.source.clone(),
+                            ..Default::default()
+                        };
+                        // La scadenza distingue due certificati con lo stesso nome.
+                        if k == 0 {
+                            row.below = Some(source);
+                            if let Object::Cert(c) = &item.object {
+                                row.beside = Some(small(t!("fino al {0}", "until {0}", info::date(c.not_after()))));
+                            }
+                        } else {
+                            row.beside = Some(source);
+                        }
+                        match list_row(ui, (n, item.id), row) {
                             Some(Click::Select) => select = Some((n, item.id)),
                             Some(Click::Remove) => remove = Some(item.id),
                             None => {}
@@ -565,13 +705,17 @@ impl App {
                     }
                 });
                 if chosen && reveal {
-                    card.response.scroll_to_me(None);
+                    card.scroll_to_me(None);
                 }
             }
         });
         if let Some(id) = remove {
-            self.ws.remove(&id);
-            if self.ws.items.is_empty() { self.clear() } else { self.refresh() }
+            if self.unsaved.contains(&id) { self.leave = Some(Leave::Remove(id)) } else { self.remove(id) }
+        } else if let Some(click) = draft {
+            match click {
+                Click::Select => self.tab = Tab::Request,
+                Click::Remove => self.close_draft(),
+            }
         } else if let Some((n, id)) = select {
             self.selected = Some(id);
             if self.tab == Tab::Request {
@@ -608,7 +752,7 @@ impl App {
                 ui.label(small(t!("Tutto resta su questo PC.", "Everything stays on this PC.")));
                 let n = self.settings.requests.len();
                 if n > 0 && ui.link(t!("Richieste in attesa: {n}", "Pending requests: {n}")).clicked() {
-                    self.tab = Tab::Request;
+                    self.reminders = true;
                 }
             });
         });
@@ -752,22 +896,21 @@ impl eframe::App for App {
             let frame = egui::Frame::new().fill(ui.visuals().selection.bg_fill).inner_margin(egui::Margin::symmetric(16, 8));
             egui::Panel::top("update").frame(frame).show(ui, |ui| self.update_bar(ui));
         }
-        if !self.ws.items.is_empty() {
+        if self.has_list() {
             egui::Panel::left("files").default_size(290.0).size_range(190.0..=420.0).show(ui, |ui| self.file_list(ui));
         }
         let frame = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(18, 12));
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             self.show_messages(ui);
+            if self.tab == Tab::Request {
+                return self.request_tab(ui);
+            }
             if self.ws.items.is_empty() {
-                if self.tab == Tab::Request { self.request_tab(ui) } else { self.welcome(ui) }
-                return;
+                return self.welcome(ui);
             }
             ui.horizontal(|ui| {
                 for (t, text) in [(Tab::Verdict, t!("Esito", "Result")), (Tab::Export, t!("Esporta", "Export")), (Tab::Details, t!("Dettagli", "Details"))] {
                     ui.selectable_value(&mut self.tab, t, RichText::new(text).size(15.5));
-                }
-                if self.tab == Tab::Request {
-                    ui.selectable_value(&mut self.tab, Tab::Request, RichText::new(t!("Crea", "Create")).size(15.5));
                 }
             });
             ui.add_space(4.0);
@@ -775,10 +918,14 @@ impl eframe::App for App {
                 Tab::Verdict => self.verdict(ui),
                 Tab::Export => self.export_tab(ui),
                 Tab::Details => self.details_tab(ui),
-                Tab::Request => self.request_tab(ui),
+                Tab::Request => {}
             }
         });
         self.password_dialog(&ctx);
+        self.leave_dialog(&ctx);
+        if self.reminders {
+            self.reminders_dialog(&ctx);
+        }
         if self.about {
             self.about_dialog(&ctx);
         }
@@ -813,15 +960,38 @@ enum Click {
     Remove,
 }
 
-/// Una riga dell'elenco. Il primo elemento del gruppo ha lo stato, gli altri rientrano.
-fn list_row(ui: &mut Ui, group: usize, item: &Item, first: bool, level: Level, on: bool) -> Option<Click> {
-    let (kind, title) = details::kind_and_title(&item.object);
-    let fill = if on { ui.visuals().selection.bg_fill } else { egui::Color32::TRANSPARENT };
+#[derive(Default)]
+struct Row {
+    kind: String,
+    color: egui::Color32,
+    title: String,
+    /// Lo stato, solo per il primo elemento del gruppo: gli altri rientrano.
+    icon: Option<Level>,
+    beside: Option<RichText>,
+    below: Option<RichText>,
+    on: bool,
+    hover: String,
+}
+
+fn list_card(ui: &mut Ui, chosen: bool, add: impl FnOnce(&mut Ui)) -> egui::Response {
+    let line = if chosen { accent(ui) } else { border(ui) };
+    let frame = egui::Frame::new().fill(card_fill(ui)).stroke(Stroke::new(1.0, line)).corner_radius(8).inner_margin(4);
+    frame
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 1.0;
+            add(ui)
+        })
+        .response
+}
+
+fn list_row(ui: &mut Ui, id: impl egui::AsIdSalt, row: Row) -> Option<Click> {
+    let fill = if row.on { ui.visuals().selection.bg_fill } else { egui::Color32::TRANSPARENT };
     let margin = egui::Margin { left: 6, right: 6, top: 4, bottom: 5 };
-    let row = egui::Frame::new().fill(fill).corner_radius(5).inner_margin(margin).show(ui, |ui| {
+    let frame = egui::Frame::new().fill(fill).corner_radius(5).inner_margin(margin).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
-            if first {
+            if let Some(level) = row.icon {
                 status_icon(ui, level, 16.0);
             } else {
                 ui.add_space(24.0);
@@ -829,40 +999,45 @@ fn list_row(ui: &mut Ui, group: usize, item: &Item, first: bool, level: Level, o
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let line = |text: RichText| egui::Label::new(text).truncate().selectable(false);
-                // Accanto al tipo, la scadenza distingue due certificati con lo stesso nome.
-                let beside = match &item.object {
-                    Object::Cert(c) if first => Some(t!("fino al {0}", "until {0}", info::date(c.not_after()))),
-                    _ if first => None,
-                    _ => Some(item.source.clone()),
-                };
                 ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 16.0), Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().interact_size.y = 16.0;
                     ui.spacing_mut().button_padding = egui::vec2(5.0, 0.0);
-                    ui.add(egui::Button::new(weak("×")).frame(false)).on_hover_text(t!("Togli dall'elenco", "Remove from the list"));
+                    ui.add(egui::Button::new(weak("×")).frame(false));
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.add(line(RichText::new(kind).small().color(details::kind_color(ui, &item.object))));
-                        if let Some(text) = beside {
-                            ui.add(line(small(text)));
+                        ui.add(line(RichText::new(row.kind).small().color(row.color)));
+                        if let Some(text) = row.beside {
+                            ui.add(line(text));
                         }
                     });
                 });
-                ui.add(line(RichText::new(title)));
-                if first {
-                    ui.add(line(small(&item.source)));
+                ui.add(line(RichText::new(row.title)));
+                if let Some(text) = row.below {
+                    ui.add(line(text));
                 }
             });
         });
     });
-    let rect = row.response.rect;
-    let hit = ui.interact(rect, ui.scope_id().with((group, item.id)), egui::Sense::click()).on_hover_text(&item.source);
+    let rect = frame.response.rect;
+    // La × sta dentro la riga: il clic nell'angolo vale come rimozione.
+    let corner = egui::Rect::from_min_size(rect.right_top() - egui::vec2(28.0, 0.0), egui::vec2(28.0, 24.0));
+    let hit = ui.interact(rect, ui.scope_id().with(id), egui::Sense::click());
     if hit.hovered() {
         let c = ui.visuals().widgets.hovered.bg_stroke;
         ui.painter().rect_stroke(rect, 5, c, egui::StrokeKind::Inside);
     }
-    // La × sta dentro la riga: il clic nell'angolo vale come rimozione.
-    let corner = egui::Rect::from_min_size(rect.right_top() - egui::vec2(28.0, 0.0), egui::vec2(28.0, 24.0));
+    let on_x = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| corner.contains(p));
+    let hint = if on_x { t!("Togli dall'elenco", "Remove from the list") } else { row.hover };
+    let hit = if hint.is_empty() { hit } else { hit.on_hover_text(hint) };
     hit.clicked().then(|| if hit.interact_pointer_pos().is_some_and(|p| corner.contains(p)) { Click::Remove } else { Click::Select })
+}
+
+fn restart_app(ctx: &egui::Context) {
+    if let Some(exe) = update::program()
+        && std::process::Command::new(exe).spawn().is_ok()
+    {
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
 }
 
 pub fn finding_row(ui: &mut Ui, f: &Finding) {

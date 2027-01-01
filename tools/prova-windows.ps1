@@ -91,6 +91,20 @@ try {
     Aspetta "Trascina qui certificati e chiavi"
     CtrlV
     Aspetta "prova.key"
+
+    # Crea una richiesta e prova a chiudere senza salvarla: deve avvisare.
+    Premi "Crea certificato…"
+    Aspetta "Cosa ti serve?"
+    [System.Windows.Forms.SendKeys]::SendWait("nuovo.esempio.it")
+    Aspetta "nuovo.esempio.it"
+    Premi "Crea"
+    Aspetta "da salvare"
+    Foto
+    $script:p.CloseMainWindow() | Out-Null
+    Aspetta "Non l'hai ancora salvato"
+    Premi "Continua senza salvare"
+    if (!$script:p.WaitForExit(10000)) { throw "Certo non si è chiuso" }
+    "ok: avviso prima di chiudere"
 } finally {
     if (!$script:p.HasExited) { Stop-Process $script:p }
     Remove-Item ([IO.Path]::ChangeExtension((Resolve-Path $Exe), "json")) -ErrorAction SilentlyContinue

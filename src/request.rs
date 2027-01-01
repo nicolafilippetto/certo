@@ -1,9 +1,10 @@
 //! Creazione di richieste di certificato (CSR) e di certificati autofirmati,
-//! con una chiave nuova o già esistente. Le chiavi nuove si salvano solo cifrate.
+//! con una chiave nuova o già esistente.
 
 use crate::der;
 use crate::export::OutFile;
 use crate::info;
+use crate::load::Object;
 use openssl::asn1::Asn1Time;
 use openssl::bn::{BigNum, MsbOption};
 use openssl::ec::{EcGroup, EcKey};
@@ -16,9 +17,8 @@ use openssl::rsa::Rsa;
 use openssl::stack::Stack;
 use openssl::symm::{Cipher, encrypt};
 use openssl::x509::extension::{BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName, SubjectKeyIdentifier};
-use openssl::x509::{X509, X509Builder, X509Extension, X509Name, X509NameBuilder, X509Ref, X509Req, X509ReqBuilder, X509v3Context};
+use openssl::x509::{X509, X509Builder, X509Extension, X509Name, X509NameBuilder, X509Ref, X509Req, X509ReqBuilder, X509ReqRef, X509v3Context};
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 /// Rende costoso indovinare la password di un file rubato (OpenSSL di norma usa 2048).
@@ -347,75 +347,57 @@ pub enum Output {
     SelfSigned { days: u32 },
 }
 
-#[derive(Clone)]
 pub struct Created {
-    pub name: String,
     /// La CSR o il certificato autofirmato.
-    pub path: PathBuf,
-    pub pem: String,
-    /// Assente se la chiave esisteva già.
-    pub key_path: Option<PathBuf>,
-    pub key: PKey<Private>,
-    pub cert: Option<X509>,
-    /// Impronta della chiave pubblica: riconosce il certificato quando arriva.
-    pub fingerprint: String,
+    pub object: Object,
+    /// La chiave, se è stata creata adesso.
+    pub key: Option<PKey<Private>>,
 }
 
 pub fn key_fingerprint(spki: &[u8]) -> String {
     info::sha256(spki).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Crea CSR o certificato. Se la chiave è nuova la salva cifrata e la rilegge.
-/// Non sovrascrive mai nulla.
-pub fn create(form: &Form, output: Output, existing: Option<PKey<Private>>, password: &str, dir: &Path) -> Result<Created, String> {
+/// Crea CSR o certificato, solo in memoria: su disco va ciò che l'utente salva.
+pub fn create(form: &Form, output: Output, existing: Option<PKey<Private>>) -> Result<Created, String> {
     let names = form.check()?;
     let ssl = |e: ErrorStack| t!("Operazione non riuscita: {e}", "Operation failed: {e}");
-    let new_key = existing.is_none();
-    if new_key && password.chars().count() < MIN_PASSWORD {
-        return Err(t!("La password deve avere almeno {MIN_PASSWORD} caratteri.", "The password must have at least {MIN_PASSWORD} characters."));
-    }
-    let key = match existing {
-        Some(k) => match unusable(&k) {
-            Some(e) => return Err(e),
-            None => k,
-        },
-        None => form.kind.generate().map_err(ssl)?,
-    };
-    let (pem, cert, ext) = match output {
-        Output::Request => (build_csr(form, &names, &key).and_then(|r| r.to_pem()).map_err(ssl)?, None, "csr"),
-        Output::SelfSigned { days } => {
-            let c = build_self_signed(form, &names, &key, days).map_err(ssl)?;
-            (c.to_pem().map_err(ssl)?, Some(c), "crt")
-        }
-    };
-    let pem = String::from_utf8(pem).map_err(|e| e.to_string())?;
-
-    let base = crate::export::file_name(&names[0]);
-    let (path, key_path) = (1..1000)
-        .map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
-        .map(|b| (dir.join(format!("{b}.{ext}")), dir.join(format!("{b}.key"))))
-        .find(|(p, k)| !p.exists() && !(new_key && k.exists()))
-        .ok_or_else(|| t!("Troppi file con lo stesso nome nella cartella.", "Too many files with the same name in the folder."))?;
-    if new_key {
-        write_new(&key_path, encrypted_key_pem(&key, password).map_err(ssl)?.as_bytes())?;
-        // Una chiave illeggibile si scoprirebbe solo all'arrivo del certificato: meglio adesso.
-        let readable = std::fs::read(&key_path)
-            .ok()
-            .and_then(|b| PKey::private_key_from_pem_passphrase(&b, password.as_bytes()).ok())
-            .is_some_and(|k| k.public_eq(&key));
-        if !readable {
-            let _ = std::fs::remove_file(&key_path);
-            return Err(t!("la chiave salvata non si rilegge correttamente. Prova un'altra cartella.", "the saved key cannot be read back. Try another folder."));
-        }
-    }
-    if let Err(e) = write_new(&path, pem.as_bytes()) {
-        if new_key {
-            let _ = std::fs::remove_file(&key_path);
-        }
+    if let Some(e) = existing.as_ref().and_then(|k| unusable(k)) {
         return Err(e);
     }
-    let fingerprint = key_fingerprint(&key.public_key_to_der().map_err(ssl)?);
-    Ok(Created { name: names[0].clone(), path, pem, key_path: new_key.then_some(key_path), key, cert, fingerprint })
+    let new_key = existing.is_none();
+    let key = existing.map_or_else(|| form.kind.generate().map_err(ssl), Ok)?;
+    let object = match output {
+        Output::Request => build_csr(form, &names, &key).map(Object::Csr),
+        Output::SelfSigned { days } => build_self_signed(form, &names, &key, days).map(Object::Cert),
+    };
+    Ok(Created { object: object.map_err(ssl)?, key: new_key.then_some(key) })
+}
+
+pub fn password_problem(password: &str) -> Option<String> {
+    let short = password.chars().count() < MIN_PASSWORD;
+    short.then(|| t!("Scegli una password di almeno {MIN_PASSWORD} caratteri.", "Choose a password of at least {MIN_PASSWORD} characters."))
+}
+
+/// La CSR da salvare, insieme alla sua chiave se è nuova: sempre cifrata, perché
+/// resta ferma finché non arriva il certificato.
+pub fn files(csr: &X509ReqRef, key: Option<&PKey<Private>>, password: &str) -> Result<Vec<OutFile>, String> {
+    let ssl = |e: ErrorStack| t!("Operazione non riuscita: {e}", "Operation failed: {e}");
+    let name = crate::export::file_name(&info::csr_title(csr));
+    let mut out = Vec::new();
+    if let Some(k) = key {
+        if let Some(e) = password_problem(password) {
+            return Err(e);
+        }
+        let bytes = encrypted_key_pem(k, password).map_err(ssl)?.into_bytes();
+        // Una chiave illeggibile si scoprirebbe solo all'arrivo del certificato: meglio adesso.
+        if !PKey::private_key_from_pem_passphrase(&bytes, password.as_bytes()).is_ok_and(|r| r.public_eq(k)) {
+            return Err(t!("la chiave cifrata non si rilegge correttamente.", "the encrypted key cannot be read back."));
+        }
+        out.push(OutFile { name: format!("{name}.key"), bytes, secret: true });
+    }
+    out.push(OutFile { name: format!("{name}.csr"), bytes: csr.to_pem().map_err(ssl)?, secret: false });
+    Ok(out)
 }
 
 /// Formati in cui si può convertire una chiave da sola.
@@ -461,14 +443,4 @@ pub fn convert_key(key: &PKey<Private>, format: KeyFormat, password: &str, name:
         KeyFormat::Public => (format!("{name}-pub.pem"), key.public_key_to_pem().map_err(ssl)?),
     };
     Ok(OutFile { name, bytes, secret: format != KeyFormat::Public })
-}
-
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    let r = o.open(path).and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all()));
-    r.map_err(|e| format!("{}: {e}", path.display()))
 }

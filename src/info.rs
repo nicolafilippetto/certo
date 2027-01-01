@@ -50,6 +50,14 @@ pub fn cert_title(c: &X509Ref) -> String {
     sans(c.subject_alt_names()).into_iter().next().unwrap_or_else(|| t!("(senza nome)", "(no name)"))
 }
 
+pub fn csr_title(r: &X509ReqRef) -> String {
+    let n = short_name(r.subject_name());
+    if !n.is_empty() {
+        return n;
+    }
+    csr_sans(r).into_iter().next().unwrap_or_else(|| t!("(senza nome)", "(no name)"))
+}
+
 pub fn sans(list: Option<Stack<GeneralName>>) -> Vec<String> {
     let mut out = Vec::new();
     for g in list.iter().flatten() {
