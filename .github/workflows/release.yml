@@ -5,6 +5,12 @@ name: Release
 on:
   release:
     types: [published]
+  # Per completare una release già creata, se la prima volta qualcosa è andato storto.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag della release da completare, ad esempio v1.0.0"
+        required: true
 
 permissions:
   contents: read
@@ -21,5 +27,5 @@ jobs:
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: tools/pubblica.sh

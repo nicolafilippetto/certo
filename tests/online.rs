@@ -202,7 +202,10 @@ fn ciclo_di_aggiornamento() {
         cat > bin/gh <<'GH'
 #!/bin/bash
 set -e
+[ -n "$GH_REPO" ] || { echo "gh: repository sconosciuto"; exit 1; }
 case "$1 $2" in
+  "api "*/commits/*) echo abc ;;
+  "api "*Cargo.toml*) cat "$PROGETTO/Cargo.toml" ;;
   "run list") echo "7 completed success" ;;
   "run download")
     mkdir -p "$7/target/release"
@@ -219,7 +222,7 @@ GH
         chmod +x bin/gh
         openssl genpkey -algorithm ed25519 -out k.pem
         openssl pkey -in k.pem -pubout -outform DER | tail -c 32 > pub
-        export PROVA=$PWD PATH=$PWD/bin:$PATH RUNNER_TEMP=$PWD GITHUB_SHA=x UPDATE_KEY="$(cat k.pem)"
+        export PROVA=$PWD PATH=$PWD/bin:$PATH RUNNER_TEMP=$PWD GITHUB_REPOSITORY=x/y PROGETTO=$1 UPDATE_KEY="$(cat k.pem)"
         cd "$1"
         ! TAG=v0.0.0 tools/pubblica.sh
         TAG=v$2 tools/pubblica.sh"#;
