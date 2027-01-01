@@ -52,8 +52,8 @@ impl Preset {
     pub fn hint(self) -> String {
         match self {
             Preset::Pfx => t!(
-                "Un solo file protetto (AES-256). Da Server 2019 in poi, Azure, Tomcat.",
-                "One protected file (AES-256). Server 2019 and later, Azure, Tomcat."
+                "Un solo file (AES-256). Da Server 2019 in poi, Azure, Tomcat.",
+                "One file (AES-256). Server 2019 and later, Azure, Tomcat."
             ),
             Preset::PfxLegacy => t!(
                 "Cifratura 3DES, meno sicura: fino a Server 2016 e vecchi apparati.",
@@ -100,7 +100,7 @@ pub struct Input<'a> {
     pub issuers: &'a [X509],
     pub key: Option<&'a PKey<Private>>,
     pub include_root: bool,
-    /// Vuota = nessuna protezione (non ammessa per i PFX).
+    /// Vuota = nessuna protezione: la chiave resta in chiaro.
     pub password: &'a str,
     /// Formato "BEGIN RSA/EC PRIVATE KEY", richiesto da alcuni apparati.
     pub traditional_key: bool,
@@ -147,7 +147,12 @@ pub fn avoid_existing(dir: &std::path::Path, files: &mut [OutFile]) {
         Some((stem, ext)) => format!("{stem}-{n}.{ext}"),
         None => format!("{name}-{n}"),
     };
-    let free = (1..).find(|n| files.iter().all(|f| !dir.join(numbered(&f.name, *n)).exists())).unwrap_or(1);
+    // Un file identico va bene: è la stessa richiesta, già salvata da sola.
+    let usable = |f: &OutFile, n: u32| {
+        let p = dir.join(numbered(&f.name, n));
+        !p.exists() || std::fs::read(p).is_ok_and(|b| b == f.bytes)
+    };
+    let free = (1..).find(|n| files.iter().all(|f| usable(f, *n))).unwrap_or(1);
     for f in files {
         f.name = numbered(&f.name, free);
     }
@@ -263,9 +268,6 @@ pub fn build(preset: Preset, i: &Input) -> Res<Vec<OutFile>> {
 }
 
 fn pfx(preset: Preset, i: &Input, chain: &[&X509]) -> Res<Vec<u8>> {
-    if i.password.is_empty() {
-        return Err(t!("Scegli una password per il PFX.", "Choose a password for the PFX."));
-    }
     let key = i.key.ok_or_else(String::new)?;
     let mut ca = Stack::new().map_err(err)?;
     for c in chain {

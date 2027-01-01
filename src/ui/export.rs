@@ -23,12 +23,27 @@ pub struct State {
     /// Solo per una chiave nuova: una password sbagliata la renderebbe inutilizzabile.
     repeat: Zeroizing<String>,
     show: bool,
-    /// I file sono appena stati scritti.
-    saved: bool,
     /// Risultato dell'ultima combinazione di opzioni.
     files: Option<Result<Vec<OutFile>, String>>,
     done: Option<Result<PathBuf, String>>,
-    overwrite: Option<(PathBuf, Vec<String>)>,
+    /// Scelta da confermare prima di scrivere nella cartella o di copiare una chiave.
+    confirm: Option<Confirm>,
+    /// La sola richiesta, salvata a parte.
+    csr_file: Option<Result<String, String>>,
+}
+
+struct Confirm {
+    to: Target,
+    /// File che verrebbero sostituiti.
+    existing: Vec<String>,
+    /// La chiave uscirebbe da Certo senza password.
+    plain: bool,
+}
+
+enum Target {
+    Folder(PathBuf),
+    /// Il testo di uno dei file, negli appunti.
+    Clipboard(usize),
 }
 
 impl Default for State {
@@ -41,10 +56,10 @@ impl Default for State {
             password: Default::default(),
             repeat: Default::default(),
             show: false,
-            saved: false,
             files: None,
             done: None,
-            overwrite: None,
+            confirm: None,
+            csr_file: None,
         }
     }
 }
@@ -53,7 +68,7 @@ impl State {
     fn set_files(&mut self, files: Result<Vec<OutFile>, String>) {
         self.files = Some(files);
         self.done = None;
-        self.overwrite = None;
+        self.confirm = None;
     }
 
     /// Per qualcosa appena creato: la password si vede, così non si sbaglia.
@@ -64,7 +79,8 @@ impl State {
     pub fn invalidate(&mut self) {
         self.files = None;
         self.done = None;
-        self.overwrite = None;
+        self.confirm = None;
+        self.csr_file = None;
     }
 }
 
@@ -128,9 +144,9 @@ impl App {
                 let note = if !writes_key {
                     t!("Qui non serve: i file non contengono la chiave.", "Not needed here: the files do not contain the key.")
                 } else if st.preset.is_pfx() {
-                    t!("Obbligatoria per i PFX.", "Required for PFX files.")
+                    t!("Senza, la chiave resta in chiaro. Azure e Java la richiedono.", "Without it the key is unprotected. Azure and Java require it.")
                 } else {
-                    t!("Facoltativa: se la lasci vuota, la chiave non è protetta.", "Optional: if left empty, the key is not protected.")
+                    plain_note()
                 };
                 changed |= password_row(ui, writes_key, &mut st.password, &mut st.show, &note);
                 let traditional = writes_key && !st.preset.is_pfx() && st.preset != Preset::SeparateDer && key.is_some_and(export::supports_traditional);
@@ -157,14 +173,13 @@ impl App {
                 save = save_row(ui, st);
                 file_rows(ui, st);
                 if id.chain.len() == 1 && matches!(id.trust, certo::analyze::Trust::Missing { .. }) && st.preset != Preset::Key {
-                    ui.colored_label(level_color(ui, Level::Warning), t!("Attenzione: manca l'intermedio. Aggiungilo o usa prima «Controlla online».", "Warning: the intermediate is missing. Add it or use “Check online” first."));
+                    alert(ui, Level::Warning, |ui| ui.label(t!("Manca l'intermedio. Aggiungilo o usa prima «Controlla online».", "The intermediate is missing. Add it or use “Check online” first.")));
                 }
             });
         });
         if save {
             self.save_files();
         }
-        self.group_saved();
     }
 
     fn csr(&self, id: &Fp) -> Option<&X509Req> {
@@ -176,9 +191,6 @@ impl App {
 
     /// Se i file scritti contengono ciò che è stato creato con Certo, non è più "da salvare".
     fn group_saved(&mut self) {
-        if !std::mem::take(&mut self.export.saved) {
-            return;
-        }
         let Some(Ok(files)) = &self.export.files else { return };
         let secret = files.iter().find(|f| f.secret).map(|f| f.name.clone());
         let first = files.first().map(|f| f.name.clone());
@@ -192,39 +204,55 @@ impl App {
         }
     }
 
-    /// Una richiesta: si salva da sola oppure, se la sua chiave è nuova, insieme a lei.
-    fn export_request(&mut self, ui: &mut Ui, id: Fp) {
-        let members = self.members().to_vec();
-        let key = self.ws.items.iter().find_map(|i| match &i.object {
+    /// La chiave del gruppo scelto, se è stata creata con Certo e non ancora salvata.
+    fn new_key(&self) -> Option<(Fp, PKey<Private>)> {
+        let members = self.members();
+        self.ws.items.iter().find_map(|i| match &i.object {
             Object::Key(k) if members.contains(&i.id) && self.unsaved.contains(&i.id) => Some((i.id, k.clone())),
             _ => None,
-        });
+        })
+    }
+
+    /// Una richiesta: si salva da sola oppure, se la sua chiave è nuova, insieme a lei.
+    fn export_request(&mut self, ui: &mut Ui, id: Fp) {
+        let key = self.new_key();
         let Some(Object::Csr(csr)) = self.ws.items.iter().find(|i| i.id == id).map(|i| &i.object) else { return };
         let title = info::csr_title(csr);
         let st = &mut self.export;
         let done = matches!(st.done, Some(Ok(_)));
         let mut save = false;
+        let mut save_csr = false;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             card(ui, |ui| {
                 ui.label(strong(t!("Richiesta per «{title}»", "Request for “{title}”"), 15.5));
                 ui.label(t!("Manda il file .csr alla tua CA, oppure incolla il testo nel suo sito. La chiave non va data a nessuno, nemmeno alla CA.", "Send the .csr file to your CA, or paste the text into its website. Never give the key to anyone, not even the CA."));
-                if ui.button(t!("Copia il testo della richiesta", "Copy the request text")).clicked()
-                    && let Ok(pem) = csr.to_pem()
-                {
-                    ui.ctx().copy_text(String::from_utf8_lossy(&pem).into_owned());
-                }
+                ui.horizontal(|ui| {
+                    if ui.button(t!("Copia il testo", "Copy the text")).clicked()
+                        && let Ok(pem) = csr.to_pem()
+                    {
+                        ui.ctx().copy_text(String::from_utf8_lossy(&pem).into_owned());
+                    }
+                    save_csr = ui.button(t!("Salva solo il file .csr…", "Save just the .csr file…")).clicked();
+                    let (level, text) = match &st.csr_file {
+                        Some(Ok(name)) => (Level::Ok, t!("Salvato: {name}", "Saved: {name}")),
+                        Some(Err(e)) => (Level::Error, t!("Salvataggio non riuscito: {e}", "Could not save: {e}")),
+                        None => return,
+                    };
+                    status_icon(ui, level, 16.0);
+                    ui.add(egui::Label::new(text).truncate());
+                });
                 ui.label(weak(t!("Quando arriva il certificato, aggiungilo qui: Certo lo abbina alla chiave.", "When the certificate arrives, add it here: Certo matches it with the key.")));
             });
             card(ui, |ui| {
                 // Dopo il salvataggio la password resta visibile, per poterla copiare.
                 let secret = key.is_some() || done && !st.password.is_empty();
                 let help = if secret {
-                    t!("Protegge la chiave. Conservala: senza, la chiave è inutilizzabile. Certo non la salva.", "It protects the key. Keep it safe: without it the key is useless. Certo does not save it.")
+                    plain_note()
                 } else {
                     t!("Qui non serve: si salva solo la richiesta.", "Not needed here: only the request is saved.")
                 };
                 password_row(ui, secret, &mut st.password, &mut st.show, &help);
-                ui.add_enabled_ui(key.is_some() && !st.show, |ui| {
+                ui.add_enabled_ui(key.is_some() && !st.show && !st.password.is_empty(), |ui| {
                     ui.horizontal(|ui| {
                         label(ui, &t!("Ripeti la password", "Repeat the password"));
                         ui.add(egui::TextEdit::singleline(&mut *st.repeat).password(true).desired_width(220.0));
@@ -236,7 +264,7 @@ impl App {
                 ));
                 ui.separator();
                 let problem = key.as_ref().and_then(|_| {
-                    let differ = !st.show && st.password != st.repeat;
+                    let differ = !st.show && !st.password.is_empty() && st.password != st.repeat;
                     password_problem(&st.password).or_else(|| differ.then(|| t!("Le due password non coincidono.", "The two passwords do not match.")))
                 });
                 ui.horizontal(|ui| {
@@ -266,15 +294,116 @@ impl App {
                 }
             });
         });
+        if save_csr {
+            self.save_csr(id, &title);
+        }
         if save {
-            self.save_request(id, key, title);
+            self.save_files();
         }
     }
 
-    fn save_request(&mut self, id: Fp, key: Option<(Fp, PKey<Private>)>, title: String) {
+    fn save_csr(&mut self, id: Fp, title: &str) {
+        let Some(Ok(pem)) = self.csr(&id).map(|r| r.to_pem()) else { return };
+        let Some(path) = self.dialog().set_file_name(format!("{}.csr", export::file_name(title))).save_file() else { return };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.folder = path.parent().map(Into::into);
+        let r = std::fs::write(&path, pem);
+        if r.is_ok() {
+            self.mark_saved(id, &name);
+        }
+        self.export.csr_file = Some(r.map(|_| name).map_err(|e| e.to_string()));
+    }
+
+    /// Sceglie la cartella. Se una chiave finirebbe in chiaro o un file verrebbe sostituito, prima chiede conferma.
+    fn save_files(&mut self) {
         let Some(dir) = self.dialog().set_title(t!("Dove salvo i file?", "Where should the files go?")).pick_folder() else { return };
         self.folder = Some(dir.clone());
+        self.export.done = None;
+        let request = self.selected.is_some_and(|id| self.csr(&id).is_some());
+        let none = self.export.password.is_empty();
+        let (plain, existing) = match &self.export.files {
+            // Le richieste prendono un nome libero: non sostituiscono mai nulla.
+            _ if request => (none && self.new_key().is_some(), vec![]),
+            Some(Ok(files)) => {
+                let existing = files.iter().filter(|f| dir.join(&f.name).exists()).map(|f| f.name.clone()).collect();
+                (none && files.iter().any(|f| f.secret), existing)
+            }
+            _ => return,
+        };
+        if plain || !existing.is_empty() {
+            self.export.confirm = Some(Confirm { to: Target::Folder(dir), existing, plain });
+        } else {
+            self.write_to(dir);
+        }
+    }
+
+    pub(super) fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(c) = &self.export.confirm else { return };
+        let copy = matches!(c.to, Target::Clipboard(_));
+        let title = match c.plain {
+            true if copy => t!("La chiave verrà copiata in chiaro", "The key will be copied unprotected"),
+            true => t!("La chiave verrà salvata in chiaro", "The key will be saved unprotected"),
+            false => t!("Questi file esistono già", "These files already exist"),
+        };
+        let risky = match (c.plain, c.existing.is_empty()) {
+            _ if copy => t!("Copia senza password", "Copy without a password"),
+            (true, true) => t!("Salva senza password", "Save without a password"),
+            (true, false) => t!("Sostituisci, senza password", "Replace, without a password"),
+            _ => t!("Sostituisci", "Replace"),
+        };
+        let safe = if c.plain { t!("Torna a mettere la password", "Go back and set a password") } else { t!("Annulla", "Cancel") };
+        let answer = danger(ctx, "confirm", title, safe, risky, |ui| {
+            if copy {
+                ui.label(t!(
+                    "Non hai messo una password: chiunque veda il testo copiato potrà usare la chiave privata e spacciarsi per il tuo sito o server.",
+                    "You have not set a password: anyone who sees the copied text can use the private key and impersonate your site or server."
+                ));
+            } else if c.plain {
+                ui.label(t!(
+                    "Non hai messo una password: chiunque apra il file potrà usare la chiave privata e spacciarsi per il tuo sito o server.",
+                    "You have not set a password: anyone who opens the file can use the private key and impersonate your site or server."
+                ));
+            }
+            if !c.existing.is_empty() {
+                let names = c.existing.join(", ");
+                ui.label(t!("Verranno sostituiti: {names}. Il contenuto attuale andrà perso.", "These will be replaced: {names}. Their current content will be lost."));
+            }
+        });
+        if answer == Answer::Waiting {
+            return;
+        }
+        if let Some(c) = self.export.confirm.take()
+            && answer == Answer::Risky
+        {
+            match c.to {
+                Target::Folder(dir) => self.write_to(dir),
+                Target::Clipboard(n) => {
+                    if let Some(Ok(files)) = &self.export.files {
+                        ctx.copy_text(String::from_utf8_lossy(&files[n].bytes).into_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    fn write_to(&mut self, dir: PathBuf) {
+        if let Some(id) = self.selected.filter(|id| self.csr(id).is_some()) {
+            return self.write_request(id, dir);
+        }
+        if let Some(Ok(files)) = &self.export.files {
+            let r = write_all(&dir, files);
+            let ok = r.is_ok();
+            self.export.done = Some(r.map(|_| dir));
+            if ok {
+                self.group_saved();
+            }
+        }
+    }
+
+    fn write_request(&mut self, id: Fp, dir: PathBuf) {
+        let key = self.new_key();
         let Some(csr) = self.csr(&id) else { return };
+        let title = info::csr_title(csr);
         let written = request::files(csr, key.as_ref().map(|k| &k.1), &self.export.password).and_then(|mut files| {
             export::avoid_existing(&dir, &mut files);
             write_all(&dir, &files).map(|_| files)
@@ -299,21 +428,6 @@ impl App {
         }
         self.export.files = Some(Ok(files));
         self.export.done = Some(Ok(dir));
-    }
-
-    fn save_files(&mut self) {
-        let Some(Ok(files)) = &self.export.files else { return };
-        let Some(dir) = self.dialog().set_title(t!("Dove salvo i file?", "Where should the files go?")).pick_folder() else { return };
-        self.folder = Some(dir.clone());
-        let existing: Vec<String> = files.iter().filter(|f| dir.join(&f.name).exists()).map(|f| f.name.clone()).collect();
-        if existing.is_empty() {
-            let r = write_all(&dir, files);
-            self.export.saved = r.is_ok();
-            self.export.done = Some(r.map(|_| dir));
-        } else {
-            self.export.done = None;
-            self.export.overwrite = Some((dir, existing));
-        }
     }
 
     /// Solo una chiave (con o senza CSR): si può convertire o usare per una nuova richiesta.
@@ -345,7 +459,7 @@ impl App {
             card(ui, |ui| {
                 let secret = st.format != KeyFormat::Public;
                 let note = if secret {
-                    t!("Facoltativa: se la lasci vuota, la chiave non è protetta.", "Optional: if left empty, the key is not protected.")
+                    plain_note()
                 } else {
                     t!("Qui non serve: i file non contengono la chiave.", "Not needed here: the files do not contain the key.")
                 };
@@ -371,7 +485,6 @@ impl App {
         if save {
             self.save_files();
         }
-        self.group_saved();
     }
 }
 
@@ -414,7 +527,9 @@ pub fn password_row(ui: &mut Ui, enabled: bool, password: &mut Zeroizing<String>
             ui.checkbox(show, t!("Mostra", "Show"));
         });
     });
-    super::theme::note(ui, note);
+    // Con il campo vuoto la spiegazione diventa un avviso, senza spostare nulla.
+    let text = small(note);
+    note_text(ui, if enabled && password.is_empty() { text.color(level_color(ui, Level::Warning)) } else { text });
     changed
 }
 
@@ -430,7 +545,6 @@ fn save_row(ui: &mut Ui, st: &mut State) -> bool {
             outcome(ui, &st.done);
         }
     });
-    overwrite(ui, st);
     save
 }
 
@@ -452,10 +566,14 @@ fn outcome(ui: &mut Ui, done: &Option<Result<PathBuf, String>>) {
     }
 }
 
-fn file_rows(ui: &mut Ui, st: &State) {
+fn plain_note() -> String {
+    t!("Facoltativa: se la lasci vuota, la chiave viene salvata in chiaro.", "Optional: if left empty, the key is saved unprotected.")
+}
+
+fn file_rows(ui: &mut Ui, st: &mut State) {
     let Some(Ok(files)) = &st.files else { return };
     ui.label(small(t!("FILE CHE VERRANNO CREATI", "FILES TO BE CREATED")));
-    for f in files {
+    for (n, f) in files.iter().enumerate() {
         ui.horizontal(|ui| {
             ui.label(&f.name);
             ui.label(small(t!("{0} byte", "{0} bytes", f.bytes.len())));
@@ -464,33 +582,12 @@ fn file_rows(ui: &mut Ui, st: &State) {
                 chip(ui, &t!("contiene la chiave privata", "contains the private key"), c);
             }
             if f.bytes.starts_with(b"-----") && ui.small_button(t!("Copia testo", "Copy text")).clicked() {
-                ui.ctx().copy_text(String::from_utf8_lossy(&f.bytes).into_owned());
+                if f.secret && st.password.is_empty() {
+                    st.confirm = Some(Confirm { to: Target::Clipboard(n), existing: vec![], plain: true });
+                } else {
+                    ui.ctx().copy_text(String::from_utf8_lossy(&f.bytes).into_owned());
+                }
             }
         });
-    }
-}
-
-fn overwrite(ui: &mut Ui, st: &mut State) {
-    let mut answer = None;
-    if let Some((_, names)) = &st.overwrite {
-        let names = names.join(", ");
-        ui.colored_label(level_color(ui, Level::Warning), t!("Esistono già: {names}. Li sostituisco?", "Already there: {names}. Replace them?"));
-        ui.horizontal(|ui| {
-            if ui.button(t!("Sostituisci", "Replace")).clicked() {
-                answer = Some(true);
-            }
-            if ui.button(t!("Annulla", "Cancel")).clicked() {
-                answer = Some(false);
-            }
-        });
-    }
-    if let Some(yes) = answer
-        && let Some((dir, _)) = st.overwrite.take()
-        && yes
-        && let Some(Ok(files)) = &st.files
-    {
-        let r = write_all(&dir, files);
-        st.saved = r.is_ok();
-        st.done = Some(r.map(|_| dir));
     }
 }

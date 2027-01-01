@@ -63,7 +63,7 @@ Enter the site name and choose what you need:
 To renew, open the old certificate: names and company details are already filled in.
 
 - What you create joins the list on the left and nothing is written until you save it. Certo warns you before closing if something is unsaved.
-- The key of a new request is always saved encrypted. Certo never keeps the password.
+- Set a password to encrypt the private key. If you leave it empty, Certo warns you and asks you to confirm. It never keeps the password.
 - If you want, Certo remembers the request. When the certificate arrives, it recognizes it and tells you where the key is.
 
 ## Check online
@@ -190,7 +190,7 @@ Scrivi il nome del sito e scegli cosa ti serve:
 Per rinnovare, apri il vecchio certificato: nomi e dati dell'azienda sono già compilati.
 
 - Ciò che crei compare nell'elenco a sinistra e non viene scritto nulla finché non lo salvi. Se chiudi prima, Certo ti avvisa.
-- La chiave di una nuova richiesta viene sempre salvata cifrata. Certo non conserva mai la password.
+- Metti una password per cifrare la chiave privata. Se la lasci vuota, Certo ti avvisa e chiede conferma. Non conserva mai la password.
 - Se vuoi, Certo ricorda la richiesta. Quando arriva il certificato lo riconosce e ti dice dov'è la chiave.
 
 ## Controlla online

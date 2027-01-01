@@ -38,6 +38,16 @@ fn dalla_richiesta_al_certificato() {
         let c = create(&form(kind), Output::Request, None).unwrap();
         let (Object::Csr(r), Some(new_key)) = (&c.object, &c.key) else { panic!() };
         assert!(files(r, Some(new_key), &password()[..5]).is_err());
+        // Senza password si può: la chiave è in chiaro, e si rilegge così.
+        let plain = files(r, Some(new_key), "").unwrap();
+        assert!(plain[0].bytes.starts_with(b"-----BEGIN PRIVATE KEY"));
+        // La stessa richiesta già salvata da sola non fa cambiare nome.
+        let alone = d.join(&plain[1].name);
+        std::fs::write(&alone, &plain[1].bytes).unwrap();
+        let mut again = files(r, Some(new_key), password()).unwrap();
+        export::avoid_existing(&d, &mut again);
+        assert_eq!(again[1].name, plain[1].name);
+        std::fs::write(&alone, "altro").unwrap();
         let mut out = files(r, Some(new_key), password()).unwrap();
         export::avoid_existing(&d, &mut out);
         assert_eq!(out.iter().map(|f| f.secret).collect::<Vec<_>>(), [true, false]);
@@ -65,8 +75,8 @@ fn dalla_richiesta_al_certificato() {
         w.add("k", vec![k.remove(0)]);
         assert!(w.analyze(&TrustStore::default()).identities[0].key.is_some());
     }
-    // Stesso nome, sette volte: nessun file sovrascritto.
-    assert_eq!(std::fs::read_dir(&d).unwrap().count(), KeyKind::ALL.len() * 2);
+    // Sempre lo stesso nome, e c'era già un altro file: nessuno è stato sovrascritto.
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), KeyKind::ALL.len() * 2 + 1);
     std::fs::remove_dir_all(&d).unwrap();
 }
 

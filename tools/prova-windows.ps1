@@ -42,7 +42,12 @@ function Aspetta([string]$testo) {
 function Premi([string]$nome) {
     $w = $A::FromHandle($script:p.MainWindowHandle)
     $c = New-Object System.Windows.Automation.PropertyCondition $A::NameProperty, $nome
-    $e = $w.FindFirst($tutti, $c)
+    # I pulsanti rischiosi si sbloccano dopo qualche secondo.
+    foreach ($i in 1..20) {
+        $e = $w.FindFirst($tutti, $c)
+        if ($e) { break }
+        Start-Sleep -Milliseconds 500
+    }
     if (!$e) { Foto; throw "Non trovo il pulsante '$nome'" }
     $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }

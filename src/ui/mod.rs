@@ -588,25 +588,19 @@ impl App {
             .filter(|i| self.unsaved.contains(&i.id) && !matches!(leave, Leave::Remove(id) if *id != i.id))
             .collect();
         let key = lost.iter().any(|i| matches!(i.object, Object::Key(_)));
-        let (mut back, mut go) = (false, false);
-        let m = egui::Modal::new(egui::Id::unique("leave")).show(ctx, |ui| {
-            ui.set_width(440.0);
-            ui.label(strong(t!("Non l'hai ancora salvato", "Not saved yet"), 18.0));
+        let (title, safe) = (t!("Non l'hai ancora salvato", "Not saved yet"), t!("Torna a salvare", "Go back and save"));
+        let answer = danger(ctx, "leave", title, safe, t!("Continua senza salvare", "Continue without saving"), |ui| {
             for i in &lost {
                 let (kind, title) = details::kind_and_title(&i.object);
-                ui.label(format!("{kind} · {title}"));
+                ui.label(strong(format!("{kind} · {title}"), 14.5));
             }
             ui.label(if key {
                 t!("La chiave privata esiste solo qui: se la perdi, la richiesta o il certificato creati con lei diventano inutilizzabili.", "The private key only exists here: if you lose it, the request or certificate created with it becomes useless.")
             } else {
                 t!("Esiste solo qui: se continui va perso.", "It only exists here: it will be lost if you continue.")
             });
-            ui.horizontal(|ui| {
-                back = primary(ui, true, t!("Torna a salvare", "Go back and save")).clicked();
-                go = ui.button(t!("Continua senza salvare", "Continue without saving")).clicked();
-            });
         });
-        if go {
+        if answer == Answer::Risky {
             match self.leave.take() {
                 Some(Leave::Close) => {
                     self.unsaved.clear();
@@ -620,7 +614,7 @@ impl App {
                 Some(Leave::Remove(id)) => self.remove(id),
                 None => {}
             }
-        } else if back {
+        } else if answer == Answer::Safe {
             // Dalla richiesta si salva anche la sua chiave.
             let first = lost.iter().find(|i| matches!(i.object, Object::Csr(_))).or(lost.first()).map(|i| i.id);
             self.leave = None;
@@ -628,7 +622,7 @@ impl App {
                 self.show(id);
                 self.tab = Tab::Export;
             }
-        } else if m.should_close() {
+        } else if answer == Answer::Dismissed {
             self.leave = None;
         }
     }
@@ -923,6 +917,7 @@ impl eframe::App for App {
         });
         self.password_dialog(&ctx);
         self.leave_dialog(&ctx);
+        self.confirm_dialog(&ctx);
         if self.reminders {
             self.reminders_dialog(&ctx);
         }
@@ -936,16 +931,12 @@ impl App {
     fn show_messages(&mut self, ui: &mut Ui) {
         let mut close = None;
         for (n, m) in self.messages.iter().enumerate() {
-            let c = level_color(ui, m.level);
-            egui::Frame::new().fill(c.gamma_multiply(0.12)).corner_radius(6).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    status_icon(ui, m.level, 16.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(egui::Button::new("×").frame(false)).clicked() {
-                            close = Some(n);
-                        }
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(&m.text).wrap()));
-                    });
+            alert(ui, m.level, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(egui::Button::new("×").frame(false)).clicked() {
+                        close = Some(n);
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(&m.text).wrap()));
                 });
             });
         }

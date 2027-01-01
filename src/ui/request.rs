@@ -248,7 +248,7 @@ impl App {
                     }
                 });
                 if let Some(e) = &st.error {
-                    ui.colored_label(level_color(ui, Level::Error), t!("Non riuscito: {e}", "Failed: {e}"));
+                    alert(ui, Level::Error, |ui| ui.label(t!("Non riuscito: {e}", "Failed: {e}")));
                 }
             });
         });

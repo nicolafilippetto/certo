@@ -298,11 +298,13 @@ fn esportazioni() {
         for include_root in [false, true] {
             for password in [Default::default(), password()] {
                 let i = Input { name: "*.exp.it", cert: &c, issuers: &issuers, key: Some(&k), include_root, password, traditional_key: false };
-                if preset.is_pfx() && password.is_empty() {
-                    assert!(export::build(preset, &i).is_err());
-                    continue;
-                }
                 let files = export::build(preset, &i).unwrap();
+                #[cfg(windows)]
+                if preset.is_pfx() {
+                    let mut o = schannel::cert_store::PfxImportOptions::new();
+                    let store = o.password(password).no_persist_key(true).import(&files[0].bytes).unwrap();
+                    assert_eq!(store.certs().count(), 2 + include_root as usize, "{preset:?}");
+                }
                 let mut w = Workspace::default();
                 for f in &files {
                     assert!(!f.name.contains('*'));

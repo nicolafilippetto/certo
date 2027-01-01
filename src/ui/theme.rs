@@ -149,6 +149,85 @@ pub fn chip(ui: &mut Ui, text: &str, color: Color32) {
         .show(ui, |ui| ui.label(RichText::new(text).color(color).small()));
 }
 
+/// Avviso su una fascia colorata, uguale in tutte le schermate.
+pub fn alert<R>(ui: &mut Ui, level: Level, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let fill = level_color(ui, level).gamma_multiply(0.12);
+    let frame = egui::Frame::new().fill(fill).corner_radius(6).inner_margin(Margin::symmetric(10, 6));
+    let row = |ui: &mut Ui| {
+        status_icon(ui, level, 16.0);
+        add(ui)
+    };
+    frame.show(ui, |ui| ui.horizontal(row).inner).inner
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Waiting,
+    /// Chiusa senza scegliere (Esc o clic fuori).
+    Dismissed,
+    Safe,
+    Risky,
+}
+
+/// Quanto bisogna aspettare prima di poter premere il pulsante rischioso.
+const PAUSE: f64 = 3.0;
+
+/// Finestra per le scelte da cui non si torna indietro: bordo a strisce e un attimo per leggere.
+pub fn danger(ctx: &egui::Context, id: &str, title: String, safe: String, risky: String, add: impl FnOnce(&mut Ui)) -> Answer {
+    const BORDER: f32 = 9.0;
+    let id = egui::Id::unique(id);
+    // Il conto riparte ogni volta che la finestra si riapre.
+    let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
+    let (since, last) = ctx.data(|d| d.get_temp::<(f64, u64)>(id)).unwrap_or((now, 0));
+    let since = if pass - last > 1 { now } else { since };
+    ctx.data_mut(|d| d.insert_temp(id, (since, pass)));
+    let left = PAUSE - (now - since);
+    if left > 0.0 {
+        ctx.request_repaint_after_secs((left.fract() as f32).max(0.02));
+    }
+    let mut answer = Answer::Waiting;
+    let m = egui::Modal::new(id).frame(egui::Frame::NONE).show(ctx, |ui| {
+        let behind = ui.painter().add(egui::Shape::Noop);
+        let outer = egui::Frame::new().inner_margin(BORDER + 16.0).show(ui, |ui| {
+            ui.set_width(440.0);
+            ui.horizontal(|ui| {
+                status_icon(ui, Level::Warning, 26.0);
+                ui.label(strong(title, 18.0));
+            });
+            add(ui);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if primary(ui, true, safe).clicked() {
+                    answer = Answer::Safe;
+                }
+                let text = if left > 0.0 { format!("{risky} ({:.0})", left.ceil()) } else { risky };
+                if ui.add_enabled(left <= 0.0, egui::Button::new(text)).clicked() {
+                    answer = Answer::Risky;
+                }
+            });
+        });
+        let rect = outer.response.rect;
+        let inside = egui::Shape::rect_filled(rect.shrink(BORDER), 3, ui.visuals().window_fill);
+        let mut shapes = stripes(rect);
+        shapes.push(inside);
+        ui.painter().with_clip_rect(rect).set(behind, shapes);
+    });
+    if answer == Answer::Waiting && m.should_close() { Answer::Dismissed } else { answer }
+}
+
+/// Strisce oblique gialle, chiare e scure, come sui cartelli di attenzione.
+fn stripes(r: egui::Rect) -> Vec<egui::Shape> {
+    const WIDTH: f32 = 14.0;
+    let mut out = vec![egui::Shape::rect_filled(r, 0, rgb(0xFFD54A))];
+    let mut x = r.left() - r.height();
+    while x < r.right() {
+        let band = [(x + r.height(), r.top()), (x + r.height() + WIDTH, r.top()), (x + WIDTH, r.bottom()), (x, r.bottom())];
+        out.push(egui::Shape::convex_polygon(band.map(Pos2::from).to_vec(), rgb(0x8F6200), Stroke::NONE));
+        x += WIDTH * 2.0;
+    }
+    out
+}
+
 /// Etichetta a larghezza fissa: i campi restano allineati e fermi.
 pub fn label(ui: &mut Ui, text: &str) {
     ui.allocate_ui_with_layout(egui::vec2(160.0, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -159,11 +238,15 @@ pub fn label(ui: &mut Ui, text: &str) {
 
 /// Spiegazione in piccolo sotto un campo, sempre alta una riga.
 pub fn note(ui: &mut Ui, text: impl Into<String>) {
+    note_text(ui, small(text));
+}
+
+pub fn note_text(ui: &mut Ui, text: RichText) {
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = 14.0;
         ui.horizontal(|ui| {
             ui.add_space(168.0);
-            ui.add(egui::Label::new(small(text)).truncate());
+            ui.add(egui::Label::new(text).truncate());
         });
     });
 }

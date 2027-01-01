@@ -374,13 +374,13 @@ pub fn create(form: &Form, output: Output, existing: Option<PKey<Private>>) -> R
     Ok(Created { object: object.map_err(ssl)?, key: new_key.then_some(key) })
 }
 
+/// Vuota va bene (ma va confermata); se c'è, non dev'essere troppo corta.
 pub fn password_problem(password: &str) -> Option<String> {
-    let short = password.chars().count() < MIN_PASSWORD;
+    let short = (1..MIN_PASSWORD).contains(&password.chars().count());
     short.then(|| t!("Scegli una password di almeno {MIN_PASSWORD} caratteri.", "Choose a password of at least {MIN_PASSWORD} characters."))
 }
 
-/// La CSR da salvare, insieme alla sua chiave se è nuova: sempre cifrata, perché
-/// resta ferma finché non arriva il certificato.
+/// La CSR da salvare, insieme alla sua chiave se è nuova. Senza password la chiave è in chiaro.
 pub fn files(csr: &X509ReqRef, key: Option<&PKey<Private>>, password: &str) -> Result<Vec<OutFile>, String> {
     let ssl = |e: ErrorStack| t!("Operazione non riuscita: {e}", "Operation failed: {e}");
     let name = crate::export::file_name(&info::csr_title(csr));
@@ -389,10 +389,10 @@ pub fn files(csr: &X509ReqRef, key: Option<&PKey<Private>>, password: &str) -> R
         if let Some(e) = password_problem(password) {
             return Err(e);
         }
-        let bytes = encrypted_key_pem(k, password).map_err(ssl)?.into_bytes();
+        let bytes = if password.is_empty() { k.private_key_to_pem_pkcs8().map_err(ssl)? } else { encrypted_key_pem(k, password).map_err(ssl)?.into_bytes() };
         // Una chiave illeggibile si scoprirebbe solo all'arrivo del certificato: meglio adesso.
         if !PKey::private_key_from_pem_passphrase(&bytes, password.as_bytes()).is_ok_and(|r| r.public_eq(k)) {
-            return Err(t!("la chiave cifrata non si rilegge correttamente.", "the encrypted key cannot be read back."));
+            return Err(t!("la chiave non si rilegge correttamente.", "the key cannot be read back."));
         }
         out.push(OutFile { name: format!("{name}.key"), bytes, secret: true });
     }
