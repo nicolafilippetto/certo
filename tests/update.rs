@@ -34,9 +34,9 @@ fn sostituzione_exe() {
     std::fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("certo.exe");
     std::fs::write(&exe, b"vecchio").unwrap();
-    install(&exe, b"nuovo").unwrap();
+    replace(&exe, b"nuovo").unwrap();
     assert_eq!(std::fs::read(&exe).unwrap(), b"nuovo");
-    cleanup(&exe);
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    assert_eq!(std::fs::read(old_path(&exe)).unwrap(), b"vecchio");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
     std::fs::remove_dir_all(&dir).unwrap();
 }

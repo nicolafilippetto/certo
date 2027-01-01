@@ -488,12 +488,14 @@ pub fn reason_text(code: i32) -> String {
     }
 }
 
+const OS: &str = if cfg!(windows) { "Windows" } else { "Linux" };
+
 fn chain_findings(id: &Identity, out: &mut Vec<Finding>) {
     match &id.trust {
         Trust::Trusted(src) => {
             let who = match (src.contains(&Source::System), src.contains(&Source::Mozilla)) {
-                (true, true) => t!("Windows e Mozilla", "Windows and Mozilla"),
-                (true, false) => t!("Windows su questo PC", "Windows on this PC"),
+                (true, true) => t!("{OS} e Mozilla", "{OS} and Mozilla"),
+                (true, false) => t!("{OS} su questo PC", "{OS} on this PC"),
                 _ => "Mozilla".into(),
             };
             out.push(Finding::new(
@@ -508,6 +510,16 @@ fn chain_findings(id: &Identity, out: &mut Vec<Finding>) {
                     t!(
                         "Chrome e Apple hanno annunciato che dal 15 marzo 2027 bloccheranno queste catene. Chiedi alla CA un certificato con catena RSA o P-384.",
                         "Chrome and Apple announced they will block these chains from 15 March 2027. Ask the CA for a certificate with an RSA or P-384 chain."
+                    ),
+                ));
+            }
+            if !src.contains(&Source::System) && cfg!(not(windows)) {
+                out.push(Finding::new(
+                    Level::Info,
+                    t!("Root non presente in questo sistema", "Root not in this system"),
+                    t!(
+                        "È nell'elenco Mozilla, ma non in quello di questo PC: aggiorna il pacchetto ca-certificates.",
+                        "It is in Mozilla's list but not in this PC's: update the ca-certificates package."
                     ),
                 ));
             }

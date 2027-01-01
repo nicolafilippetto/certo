@@ -6,7 +6,9 @@
 - Checks revocation, intermediates and roots online, only when you ask
 - Supports post-quantum ML-DSA, SLH-DSA and ML-KEM
 
-Download `certo.exe` and open it: nothing to install. It needs 64-bit Windows 10 or later. Windows may show a SmartScreen notice the first time.
+**Windows 10 or later:** download `certo.exe` and open it, nothing to install. Windows may show a SmartScreen notice the first time.
+
+**Debian 12, Ubuntu 24.04 or later:** download the `.deb` package and run `sudo apt install ./certo_*_amd64.deb`.
 
 ---
 
@@ -18,4 +20,6 @@ Download `certo.exe` and open it: nothing to install. It needs 64-bit Windows 10
 - Controlla online revoche, intermedi e root, solo quando lo chiedi
 - Supporta gli algoritmi post-quantum ML-DSA, SLH-DSA e ML-KEM
 
-Scarica `certo.exe` e aprilo: niente da installare. Serve Windows 10 o successivo a 64 bit. Al primo avvio Windows può mostrare un avviso di SmartScreen.
+**Windows 10 o successivo:** scarica `certo.exe` e aprilo, niente da installare. Al primo avvio Windows può mostrare un avviso di SmartScreen.
+
+**Debian 12, Ubuntu 24.04 o successivi:** scarica il pacchetto `.deb` ed esegui `sudo apt install ./certo_*_amd64.deb`.

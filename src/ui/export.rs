@@ -80,7 +80,7 @@ pub fn random_password() -> String {
 
 fn write_all(dir: &std::path::Path, files: &[OutFile]) -> Result<(), String> {
     for f in files {
-        std::fs::write(dir.join(&f.name), &f.bytes).map_err(|e| format!("{}: {e}", f.name))?;
+        f.save(dir).map_err(|e| format!("{}: {e}", f.name))?;
     }
     Ok(())
 }
@@ -282,8 +282,8 @@ fn save_row(ui: &mut Ui, st: &mut State) -> bool {
             }
             (_, Some(Ok(dir))) => {
                 status_icon(ui, Level::Ok, 16.0);
-                if cfg!(windows) && ui.button(t!("Apri cartella", "Open folder")).clicked() {
-                    let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                if ui.button(t!("Apri cartella", "Open folder")).clicked() {
+                    super::desktop::open_folder(dir);
                 }
                 let d = dir.display();
                 ui.add(egui::Label::new(t!("Salvato in {d}", "Saved to {d}")).truncate());

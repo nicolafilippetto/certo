@@ -1,5 +1,6 @@
 //! Aggiornamenti: un manifesto firmato Ed25519 nella release GitHub indica
-//! versione e SHA-256 dell'exe. Senza firma valida non si installa nulla.
+//! versione e SHA-256 del file da installare: l'exe su Windows, il pacchetto
+//! .deb su Linux. Senza firma valida non si installa nulla.
 
 use crate::net::Http;
 use base64::Engine;
@@ -13,7 +14,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO_URL: &str = env!("CARGO_PKG_REPOSITORY");
 /// Chiave pubblica inserita dalla build ufficiale (base64 di 32 byte).
 const PUBLIC_KEY: Option<&str> = option_env!("CERTO_UPDATE_PUBKEY");
-const MAX_EXE: u64 = 200 << 20;
+const MAX_SIZE: u64 = 200 << 20;
+/// Ogni sistema ha il suo manifesto e accetta solo il suo tipo di file.
+pub const MANIFEST: &str = if cfg!(windows) { "latest.json" } else { "latest-linux.json" };
+pub const EXTENSION: &str = if cfg!(windows) { ".exe" } else { ".deb" };
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -57,7 +61,7 @@ pub fn verify_manifest(json: &[u8], signature_b64: &[u8], key: &PKey<Public>) ->
     }
     let m: Manifest = serde_json::from_slice(json).map_err(|e| e.to_string())?;
     let safe = !m.file.is_empty() && m.file.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
-    if !safe || parse_version(&m.version).is_none() || m.size > MAX_EXE {
+    if !safe || parse_version(&m.version).is_none() || m.size > MAX_SIZE {
         return Err(t!("aggiornamento non valido", "invalid update"));
     }
     Ok(m)
@@ -69,9 +73,14 @@ pub fn check(http: &Http) -> Result<Option<Manifest>, String> {
 }
 
 pub fn check_at(http: &Http, base: &str, key: &PKey<Public>, current: &str) -> Result<Option<Manifest>, String> {
-    let json = http.get(&format!("{base}/latest.json"), 64 << 10)?;
-    let sig = http.get(&format!("{base}/latest.json.sig"), 4 << 10)?;
+    let Some(json) = http.find(&format!("{base}/{MANIFEST}"), 64 << 10)? else {
+        return Err(t!("non risulta pubblicata nessuna versione ufficiale", "no official version appears to be published"));
+    };
+    let sig = http.get(&format!("{base}/{MANIFEST}.sig"), 4 << 10)?;
     let m = verify_manifest(&json, &sig, key)?;
+    if !m.file.ends_with(EXTENSION) {
+        return Err(t!("aggiornamento non valido", "invalid update"));
+    }
     Ok(is_newer(&m.version, current).then_some(m))
 }
 
@@ -88,12 +97,54 @@ pub fn download_at(http: &Http, base: &str, m: &Manifest, progress: &mut dyn FnM
     Ok(bytes)
 }
 
-fn old_path(exe: &Path) -> PathBuf {
+pub fn old_path(exe: &Path) -> PathBuf {
     exe.with_extension("old")
 }
 
+/// Installa un file già verificato da `download`.
+pub fn install(file: &str, bytes: &[u8]) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let _ = file; // l'exe tiene il nome che ha già
+        replace(&std::env::current_exe().map_err(|e| e.to_string())?, bytes)
+    }
+    #[cfg(not(windows))]
+    install_deb(file, bytes)
+}
+
+/// Affida il pacchetto ad apt: è il sistema a chiedere la password di amministratore.
+#[cfg(not(windows))]
+fn install_deb(file: &str, bytes: &[u8]) -> Result<(), String> {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let dir = base.join(format!("certo-{}", std::process::id()));
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(file);
+    let r = std::fs::write(&path, bytes).map_err(|e| e.to_string()).and_then(|_| {
+        let run = std::process::Command::new("pkexec")
+            // Attende fino a due minuti se il sistema sta già installando altro.
+            .args(["/usr/bin/apt-get", "install", "--yes", "-o", "DPkg::Lock::Timeout=120"])
+            .arg(&path)
+            .stdin(std::process::Stdio::null())
+            .output();
+        match run {
+            Err(_) => Err(t!("manca il programma pkexec. Scarica il pacchetto a mano", "the pkexec program is missing. Download the package manually")),
+            Ok(o) => match o.status.code() {
+                Some(0) => Ok(()),
+                Some(126 | 127) => Err(t!("autorizzazione non concessa", "authorization was not granted")),
+                _ => {
+                    let text = String::from_utf8_lossy(&o.stderr).into_owned();
+                    let reason = text.lines().find_map(|l| l.strip_prefix("E: ")).unwrap_or("apt");
+                    Err(reason.trim_end_matches('.').to_owned())
+                }
+            },
+        }
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    r
+}
+
 /// Sostituisce l'exe in uso: Windows permette di rinominarlo, non di sovrascriverlo.
-pub fn install(exe: &Path, bytes: &[u8]) -> Result<(), String> {
+pub fn replace(exe: &Path, bytes: &[u8]) -> Result<(), String> {
     let denied = |e: std::io::Error| {
         t!(
             "non posso scrivere nella cartella dell'app ({e}). Spostala in una cartella tua, ad esempio Documenti",
@@ -102,11 +153,6 @@ pub fn install(exe: &Path, bytes: &[u8]) -> Result<(), String> {
     };
     let fresh = exe.with_extension("new");
     std::fs::write(&fresh, bytes).map_err(denied)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o755));
-    }
     let old = old_path(exe);
     let _ = std::fs::remove_file(&old);
     if let Err(e) = std::fs::rename(exe, &old) {
@@ -121,7 +167,9 @@ pub fn install(exe: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Elimina la versione precedente lasciata da un aggiornamento.
-pub fn cleanup(exe: &Path) {
-    let _ = std::fs::remove_file(old_path(exe));
+/// Elimina la versione precedente lasciata da un aggiornamento su Windows.
+pub fn cleanup() {
+    if cfg!(windows) && let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(old_path(&exe));
+    }
 }

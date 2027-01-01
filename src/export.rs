@@ -113,6 +113,26 @@ pub struct OutFile {
     pub secret: bool,
 }
 
+impl OutFile {
+    /// Salva nella cartella; su Linux un file con la chiave è leggibile solo da chi lo crea.
+    pub fn save(&self, dir: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        if self.secret {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        }
+        let mut f = o.open(dir.join(&self.name))?;
+        #[cfg(unix)]
+        if self.secret {
+            // Vale anche quando si sovrascrive un file che era leggibile da altri.
+            f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        }
+        f.write_all(&self.bytes)
+    }
+}
+
 pub fn file_name(title: &str) -> String {
     let s: String = title
         .trim()

@@ -51,6 +51,16 @@ impl Http {
         self.get_with(url, max, &mut |_| {})
     }
 
+    /// Come `get`, ma `None` se il server risponde che il file non esiste.
+    pub fn find(&self, url: &str, max: u64) -> Result<Option<Vec<u8>>, String> {
+        check_url(url)?;
+        match self.agent.get(url).call() {
+            Ok(mut r) => read_limited(r.body_mut().as_reader(), max, &mut |_| {}).map(Some),
+            Err(ureq::Error::StatusCode(404)) => Ok(None),
+            Err(e) => Err(short(e)),
+        }
+    }
+
     pub fn get_with(&self, url: &str, max: u64, progress: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
         check_url(url)?;
         let mut r = self.agent.get(url).call().map_err(short)?;

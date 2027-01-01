@@ -1,3 +1,4 @@
+mod desktop;
 mod details;
 mod export;
 mod request;
@@ -14,6 +15,7 @@ use eframe::egui::{self, Align, Key, Layout, RichText, Stroke, Ui, ViewportComma
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use desktop::{downloads, settings_path};
 use theme::*;
 use zeroize::Zeroizing;
 
@@ -30,7 +32,7 @@ enum Tab {
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 #[serde(default)]
 struct Settings {
-    /// `None` = segue la lingua di Windows.
+    /// `None` = segue la lingua del sistema.
     italian: Option<bool>,
     skip_update_check: bool,
     theme: Option<bool>, // true = scuro
@@ -95,34 +97,6 @@ pub struct App {
     ctrl: f64,
 }
 
-/// La cartella Download dell'utente, anche se spostata.
-#[cfg(windows)]
-fn downloads() -> Option<PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell};
-    let mut p = std::ptr::null_mut();
-    // SAFETY: in caso di successo Windows restituisce una stringa UTF-16 terminata da zero,
-    // che va liberata con CoTaskMemFree anche in caso di errore.
-    unsafe {
-        let r = Shell::SHGetKnownFolderPath(&Shell::FOLDERID_Downloads, 0, std::ptr::null_mut(), &mut p);
-        let path = (r >= 0 && !p.is_null()).then(|| {
-            let len = (0..).take_while(|&i| *p.add(i) != 0).count();
-            PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(p, len)))
-        });
-        CoTaskMemFree(p.cast());
-        path
-    }
-}
-
-#[cfg(not(windows))]
-fn downloads() -> Option<PathBuf> {
-    std::env::home_dir().map(|h| h.join("Downloads")).filter(|d| d.is_dir())
-}
-
-fn settings_path() -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.with_extension("json"))
-}
-
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>) -> Self {
         let settings: Settings = settings_path()
@@ -132,9 +106,7 @@ impl App {
         lang::set_italian(settings.italian.unwrap_or_else(lang::system_is_italian));
         theme::install(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx, &settings);
-        if let Ok(exe) = std::env::current_exe() {
-            update::cleanup(&exe);
-        }
+        update::cleanup();
         let mut app = App {
             ws: Workspace::default(),
             trust: TrustStore::load(),
@@ -170,6 +142,9 @@ impl App {
     fn save_settings(&self) -> Result<(), String> {
         let path = settings_path().ok_or_else(String::new)?;
         let json = serde_json::to_vec_pretty(&self.settings).map_err(|e| e.to_string())?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
         std::fs::write(path, json).map_err(|e| e.to_string())
     }
 
@@ -329,7 +304,7 @@ impl App {
                 let _ = tx.send(Event::UpdateProgress(n));
                 repaint.request_repaint();
             })
-            .and_then(|b| update::install(&std::env::current_exe().map_err(|e| e.to_string())?, &b));
+            .and_then(|b| update::install(&m.file, &b));
             let _ = tx.send(Event::UpdateReady(r));
         });
     }
@@ -501,8 +476,8 @@ impl App {
             Update::Restart(v) => {
                 ui.label(t!("Certo {v} è pronto. Firma verificata.", "Certo {v} is ready. Signature verified."));
                 if primary(ui, true, t!("Riavvia ora", "Restart now")).clicked()
-                    && let Ok(exe) = std::env::current_exe()
-                    && std::process::Command::new(running_path(exe)).spawn().is_ok()
+                    && let Some(exe) = desktop::updated_exe()
+                    && std::process::Command::new(exe).spawn().is_ok()
                 {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                 }
@@ -810,16 +785,13 @@ pub fn finding_row(ui: &mut Ui, f: &Finding) {
 }
 
 fn apply_theme(ctx: &egui::Context, s: &Settings) {
+    #[cfg(not(windows))]
+    ctx.options_mut(|o| o.fallback_theme = if desktop::prefers_dark() { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.set_theme(match s.theme {
         None => egui::ThemePreference::System,
         Some(true) => egui::ThemePreference::Dark,
         Some(false) => egui::ThemePreference::Light,
     });
-}
-
-/// Dopo l'aggiornamento il processo può risultare "certo.old": va avviato il nuovo exe.
-fn running_path(exe: PathBuf) -> PathBuf {
-    if exe.extension().is_some_and(|e| e == "old") { exe.with_extension(std::env::consts::EXE_EXTENSION) } else { exe }
 }
 
 const EXTENSIONS: &[&str] = &[

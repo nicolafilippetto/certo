@@ -340,3 +340,32 @@ fn file_corrotti() {
         }
     }
 }
+
+#[test]
+fn root_del_sistema_linux() {
+    setup();
+    let (root, inter) = chain_with(rsa(2048), ec());
+    let mut trust = TrustStore::default();
+    trust.add_bundle(&[root.cert.to_pem().unwrap(), b"commento\n".to_vec(), inter.cert.to_pem().unwrap()].concat());
+    assert_eq!((trust.roots.len(), trust.intermediates.len()), (1, 1));
+    assert_eq!(trust.sources(&root.cert), [Source::System]);
+    trust.add_bundle(b"");
+}
+
+#[cfg(unix)]
+#[test]
+fn chiavi_salvate_solo_per_il_proprietario() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("certo-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut f = export::OutFile { name: "a.key".into(), bytes: b"uno".to_vec(), secret: false };
+    let mode = || std::fs::metadata(dir.join("a.key")).unwrap().permissions().mode() & 0o077;
+    f.save(&dir).unwrap();
+    (f.secret, f.bytes) = (true, b"2".to_vec());
+    f.save(&dir).unwrap();
+    assert_eq!((mode(), std::fs::read(dir.join("a.key")).unwrap()), (0, b"2".to_vec()));
+    std::fs::remove_file(dir.join("a.key")).unwrap();
+    f.save(&dir).unwrap();
+    assert_eq!(mode(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

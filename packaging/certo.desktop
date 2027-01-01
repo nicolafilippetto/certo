@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Certo
+GenericName=Certificate manager
+GenericName[it]=Gestione certificati
+Comment=Check, merge, split and convert certificates
+Comment[it]=Verifica, unisci, separa e converti certificati
+Exec=certo %F
+Icon=certo
+Terminal=false
+Categories=Utility;
+Keywords=certificate;certificato;ssl;tls;x509;pfx;pem;csr;
+StartupWMClass=certo
+MimeType=application/pkix-cert;application/x-x509-ca-cert;application/x-pem-file;application/x-pkcs12;application/pkcs12;application/x-pkcs7-certificates;application/pkcs10;application/pkix-crl;

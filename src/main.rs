@@ -13,6 +13,7 @@ fn main() {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).ok();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Certo")
+        .with_app_id("certo")
         .with_inner_size([1080.0, 720.0])
         .with_min_inner_size([760.0, 480.0]);
     if let Some(i) = icon {

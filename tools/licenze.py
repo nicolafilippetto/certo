@@ -1,8 +1,8 @@
-"""Raccoglie i testi di licenza delle librerie incluse nell'exe di Windows."""
+"""Raccoglie i testi di licenza delle librerie incluse: licenze.py FILE [piattaforma]."""
 import json, pathlib, subprocess, sys
 
 meta = json.loads(subprocess.check_output(
-    ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "x86_64-pc-windows-msvc"]))
+    ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", sys.argv[2] if len(sys.argv) > 2 else "x86_64-pc-windows-msvc"]))
 used = {n["id"] for n in meta["resolve"]["nodes"]}
 out = ["Certo include le librerie seguenti, ognuna con la propria licenza.\n"]
 for p in sorted(meta["packages"], key=lambda p: p["name"]):

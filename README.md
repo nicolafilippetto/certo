@@ -7,8 +7,8 @@
 
 ### Certificates, sorted.
 
-Request, check, merge, split and convert X.509 certificates on Windows, without the OpenSSL command line.<br>
-One portable `.exe`. Nothing to install. Post-quantum ready.
+Request, check, merge, split and convert X.509 certificates on Windows and Linux, without the OpenSSL command line.<br>
+A portable `.exe` for Windows, a `.deb` package for Debian and Ubuntu. Post-quantum ready.
 
 [**Download**](https://github.com/nicolafilippetto/certo/releases/latest) · [What it does](#what-it-does) · [Privacy](#privacy) · [**Italiano**](#italiano)
 
@@ -80,22 +80,35 @@ Certo handles private keys, so it works locally and tells you exactly when it go
 1. **Updates:** it looks for a new version here on GitHub at startup. You can turn this off in Options.
 2. **Check online:** it contacts the addresses written in your certificates and downloads Mozilla's root list from curl.se.
 
-**Private keys never leave your PC.** There is no account and no telemetry. The only file Certo writes on its own is `certo.json`, next to the program. It holds your options and, if you turn them on, request reminders: name, date and key location, never keys or passwords.
+**Private keys never leave your PC.** There is no account and no telemetry. The only file Certo writes on its own is `certo.json`, next to the program on Windows and in `~/.config/certo` on Linux. It holds your options and, if you turn them on, request reminders: name, date and key location, never keys or passwords.
 
 **Updates are signed.** Certo only installs a new version if its Ed25519 signature and SHA-256 hash are valid.
 
 ## Getting started
 
+**Windows** (64-bit, 10 or later)
+
 1. Download `certo.exe` from the [latest release](https://github.com/nicolafilippetto/certo/releases/latest).
 2. Put it wherever you like, even on a USB stick, and open it.
 
-It needs 64-bit Windows 10 or later. Windows may show a SmartScreen notice the first time, because the program does not have a commercial code-signing certificate.
+Windows may show a SmartScreen notice the first time, because the program does not have a commercial code-signing certificate.
+
+**Linux** (64-bit Intel/AMD, Debian 12 or Ubuntu 24.04 and later)
+
+1. Download the `.deb` package from the [latest release](https://github.com/nicolafilippetto/certo/releases/latest).
+2. Install it from the folder where you saved it, then open Certo from the applications menu:
+
+```
+sudo apt install ./certo_*_amd64.deb
+```
+
+Updates are offered inside the app. On Linux, the system asks for the administrator password before installing them.
 
 **Not supported yet:** Java keystores in the old JKS format.
 
 ## Build from source
 
-You need Rust and Perl. OpenSSL is compiled along with the app.
+You need Rust, a C compiler and Perl. OpenSSL is compiled along with the app.
 
 ```
 cargo build --release
@@ -116,8 +129,8 @@ Certo is released under the [MIT license](LICENSE).
 
 ### Certificati, a posto.
 
-Richiedi, verifica, unisci, separa e converti certificati X.509 su Windows, senza OpenSSL da riga di comando.<br>
-Un solo `.exe` portable. Niente da installare. Pronto per il post-quantum.
+Richiedi, verifica, unisci, separa e converti certificati X.509 su Windows e Linux, senza OpenSSL da riga di comando.<br>
+Un `.exe` portable per Windows, un pacchetto `.deb` per Debian e Ubuntu. Pronto per il post-quantum.
 
 [**Scarica**](https://github.com/nicolafilippetto/certo/releases/latest)
 
@@ -187,16 +200,29 @@ Certo tratta chiavi private, quindi lavora in locale e dice con precisione quand
 1. **Aggiornamenti:** all'avvio cerca una nuova versione qui su GitHub. Si disattiva da Opzioni.
 2. **Controlla online:** contatta gli indirizzi scritti nei tuoi certificati e scarica l'elenco delle root di Mozilla da curl.se.
 
-**Le chiavi private non lasciano mai il PC.** Nessun account e nessuna telemetria. L'unico file che Certo scrive da solo è `certo.json`, accanto al programma. Contiene le opzioni e, se li attivi, i promemoria delle richieste: nome, data e posizione della chiave, mai chiavi o password.
+**Le chiavi private non lasciano mai il PC.** Nessun account e nessuna telemetria. L'unico file che Certo scrive da solo è `certo.json`, accanto al programma su Windows e in `~/.config/certo` su Linux. Contiene le opzioni e, se li attivi, i promemoria delle richieste: nome, data e posizione della chiave, mai chiavi o password.
 
 **Gli aggiornamenti sono firmati.** Certo installa una nuova versione solo se la firma Ed25519 e l'impronta SHA-256 sono valide.
 
 ## Per iniziare
 
+**Windows** (64 bit, 10 o successivo)
+
 1. Scarica `certo.exe` dall'[ultima versione](https://github.com/nicolafilippetto/certo/releases/latest).
 2. Mettilo dove vuoi, anche su una chiavetta USB, e aprilo.
 
-Serve Windows 10 o successivo a 64 bit. Al primo avvio Windows può mostrare un avviso di SmartScreen, perché il programma non ha un certificato commerciale per la firma del codice.
+Al primo avvio Windows può mostrare un avviso di SmartScreen, perché il programma non ha un certificato commerciale per la firma del codice.
+
+**Linux** (Intel/AMD a 64 bit, Debian 12 o Ubuntu 24.04 e successivi)
+
+1. Scarica il pacchetto `.deb` dall'[ultima versione](https://github.com/nicolafilippetto/certo/releases/latest).
+2. Installalo dalla cartella in cui l'hai salvato, poi apri Certo dal menu delle applicazioni:
+
+```
+sudo apt install ./certo_*_amd64.deb
+```
+
+Gli aggiornamenti si installano dall'app. Su Linux il sistema chiede prima la password di amministratore.
 
 **Non ancora supportati:** i keystore Java nel vecchio formato JKS.
 

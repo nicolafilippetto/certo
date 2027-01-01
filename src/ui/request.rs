@@ -83,17 +83,6 @@ impl State {
     }
 }
 
-pub fn show_in_folder(path: &Path) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // explorer vuole le virgolette solo attorno al percorso.
-        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
-    }
-    #[cfg(not(windows))]
-    let _ = path;
-}
-
 impl App {
     pub(super) fn request_tab(&mut self, ui: &mut Ui) {
         let mut start = false;
@@ -121,8 +110,8 @@ impl App {
                                 chip(ui, &t!("chiave non trovata", "key not found"), c);
                             }
                             let shown = path.display().to_string();
-                            if cfg!(windows) && path.exists() && ui.small_button(t!("Mostra la chiave", "Show the key")).on_hover_text(&shown).clicked() {
-                                show_in_folder(&path);
+                            if path.exists() && ui.small_button(t!("Mostra la chiave", "Show the key")).on_hover_text(&shown).clicked() {
+                                super::desktop::show_in_folder(&path);
                             }
                             if ui
                                 .small_button(t!("Dimentica", "Forget"))
@@ -412,8 +401,8 @@ fn done(ui: &mut Ui, c: &Created, reminder_error: Option<&str>, again: &mut bool
         } else if primary(ui, true, t!("Copia il testo della richiesta", "Copy the request text")).clicked() {
             ui.ctx().copy_text(c.pem.clone());
         }
-        if cfg!(windows) && ui.button(t!("Apri cartella", "Open folder")).clicked() {
-            show_in_folder(&c.path);
+        if ui.button(t!("Apri cartella", "Open folder")).clicked() {
+            super::desktop::show_in_folder(&c.path);
         }
         *again = ui.button(t!("Creane un altro", "Create another")).clicked();
         *close = ui.button(t!("Chiudi", "Close")).clicked();

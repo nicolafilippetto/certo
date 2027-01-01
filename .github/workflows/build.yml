@@ -48,6 +48,8 @@ jobs:
       CERTO_UPDATE_PUBKEY: ${{ needs.chiave.outputs.pubblica }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Ultimo compilatore stabile
+        run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Test
         run: cargo test --locked
       - name: Compila
@@ -66,9 +68,54 @@ jobs:
             THIRD-PARTY-LICENSES.txt
             schermata.png
 
+  # Si compila su Debian 12, la più vecchia supportata: così va bene anche per le successive.
+  linux:
+    needs: chiave
+    runs-on: ubuntu-latest
+    container: debian:12
+    env:
+      CERTO_UPDATE_PUBKEY: ${{ needs.chiave.outputs.pubblica }}
+    steps:
+      - name: Strumenti
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git gcc libc6-dev make perl binutils python3 >/dev/null
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Test
+        run: cargo test --locked
+      - name: Compila
+        run: cargo build --release --locked
+      - name: Pacchetto
+        run: |
+          python3 tools/licenze.py target/licenze.txt x86_64-unknown-linux-gnu
+          tools/deb.sh target/release/certo target/licenze.txt deb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: certo-linux
+          path: deb/*.deb
+
+  prova-linux:
+    needs: linux
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sistema: ["debian:12", "debian:13", "ubuntu:24.04", "ubuntu:26.04"]
+    container: ${{ matrix.sistema }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: certo-linux
+          path: deb
+      - name: Prova su Linux (installazione, avvio e incolla)
+        run: tools/prova-linux.sh deb/*.deb
+
   release:
     if: startsWith(github.ref, 'refs/tags/v') || (inputs.pubblica && github.ref == 'refs/heads/main')
-    needs: windows
+    needs: [windows, prova-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -77,6 +124,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: certo-windows
+          path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: certo-linux
           path: out
       - name: Firma e pubblica
         env:
@@ -89,18 +140,25 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           TAG=${TAG:-v$version}
           [ "$TAG" = "v$version" ] || { echo "::error::Il tag $TAG non corrisponde alla versione $version."; exit 1; }
-          mkdir rel && cp out/target/release/certo.exe out/THIRD-PARTY-LICENSES.txt rel/ && cd rel
-          printf '{"version":"%s","file":"certo.exe","sha256":"%s","size":%s}' \
-            "$version" "$(sha256sum certo.exe | cut -d' ' -f1)" "$(stat -c %s certo.exe)" > latest.json
+          deb="certo_${version}_amd64.deb"
+          mkdir rel && cp out/target/release/certo.exe out/THIRD-PARTY-LICENSES.txt "out/$deb" rel/ && cd rel
           umask 077
           printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/k.pem"
           trap 'rm -f "$RUNNER_TEMP/k.pem"' EXIT
-          openssl pkeyutl -sign -inkey "$RUNNER_TEMP/k.pem" -rawin -in latest.json | base64 -w0 > latest.json.sig
-          files=(certo.exe latest.json latest.json.sig THIRD-PARTY-LICENSES.txt)
+          firma() { # FILE MANIFESTO
+            printf '{"version":"%s","file":"%s","sha256":"%s","size":%s}' \
+              "$version" "$1" "$(sha256sum "$1" | cut -d' ' -f1)" "$(stat -c %s "$1")" > "$2"
+            openssl pkeyutl -sign -inkey "$RUNNER_TEMP/k.pem" -rawin -in "$2" | base64 -w0 > "$2.sig"
+          }
+          firma certo.exe latest.json
+          firma "$deb" latest-linux.json
+          # Le versioni 0.x sono di prova: chi ha già Certo non viene avvisato.
+          [[ $version == 0.* ]] && pre=true || pre=false
+          options=(--title "Certo $version" --notes-file ../.github/release-notes.md "--prerelease=$pre")
           if gh release view "$TAG" >/dev/null 2>&1; then
             # Release creata a mano su GitHub: mancano solo i file.
-            gh release upload "$TAG" "${files[@]}"
-            gh release edit "$TAG" --title "Certo $version" --notes-file ../.github/release-notes.md
+            gh release upload "$TAG" ./*
+            gh release edit "$TAG" "${options[@]}"
           else
-            gh release create "$TAG" --target "$GITHUB_SHA" "${files[@]}" --title "Certo $version" --notes-file ../.github/release-notes.md
+            gh release create "$TAG" --target "$GITHUB_SHA" ./* "${options[@]}"
           fi

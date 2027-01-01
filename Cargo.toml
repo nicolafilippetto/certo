@@ -34,7 +34,7 @@ zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 schannel = "0.1"
-windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 
 [build-dependencies]
 winresource = "0.1"
