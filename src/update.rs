@@ -1,6 +1,5 @@
 //! Aggiornamenti: un manifesto firmato Ed25519 nella release GitHub indica
-//! versione e SHA-256 del file da installare: l'exe su Windows, il pacchetto
-//! .deb su Linux. Senza firma valida non si installa nulla.
+//! versione e SHA-256 del file da installare. Senza firma valida non si installa nulla.
 
 use crate::net::Http;
 use base64::Engine;
@@ -15,9 +14,55 @@ pub const REPO_URL: &str = env!("CARGO_PKG_REPOSITORY");
 /// Chiave pubblica inserita dalla build ufficiale (base64 di 32 byte).
 const PUBLIC_KEY: Option<&str> = option_env!("CERTO_UPDATE_PUBKEY");
 const MAX_SIZE: u64 = 200 << 20;
-/// Ogni sistema ha il suo manifesto e accetta solo il suo tipo di file.
-pub const MANIFEST: &str = if cfg!(windows) { "latest.json" } else { "latest-linux.json" };
-pub const EXTENSION: &str = if cfg!(windows) { ".exe" } else { ".deb" };
+/// Dove il pacchetto .deb mette il programma.
+const PACKAGED: &str = "/usr/bin/certo";
+
+/// Com'è arrivato Certo su questo PC. Ogni variante ha il suo manifesto e accetta
+/// solo il suo file, così un manifesto firmato per un'altra non viene installato.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Channel {
+    Windows,
+    LinuxPackage,
+    LinuxPortable,
+}
+
+impl Channel {
+    pub const ALL: [Channel; 3] = [Channel::Windows, Channel::LinuxPackage, Channel::LinuxPortable];
+
+    pub fn current() -> Channel {
+        if cfg!(windows) {
+            Channel::Windows
+        } else if program().is_some_and(|p| p == Path::new(PACKAGED)) {
+            Channel::LinuxPackage
+        } else {
+            Channel::LinuxPortable
+        }
+    }
+
+    pub fn manifest(self) -> &'static str {
+        match self {
+            Channel::Windows => "latest.json",
+            Channel::LinuxPackage => "latest-linux.json",
+            Channel::LinuxPortable => "latest-linux-portable.json",
+        }
+    }
+
+    pub fn accepts(self, file: &str) -> bool {
+        match self {
+            Channel::Windows => file == "certo.exe",
+            Channel::LinuxPackage => file.ends_with(".deb"),
+            Channel::LinuxPortable => file == "certo-linux-x86_64",
+        }
+    }
+}
+
+/// Il programma da avviare, anche subito dopo un aggiornamento: il file in uso risulta
+/// rinominato in ".old" oppure, se l'ha sostituito apt, seguito da " (deleted)".
+pub fn program() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let original = exe.to_str().and_then(|t| t.strip_suffix(" (deleted)").or_else(|| t.strip_suffix(".old"))).map(PathBuf::from);
+    Some(original.unwrap_or(exe))
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -69,16 +114,17 @@ pub fn verify_manifest(json: &[u8], signature_b64: &[u8], key: &PKey<Public>) ->
 
 /// `Ok(None)` = già aggiornato.
 pub fn check(http: &Http) -> Result<Option<Manifest>, String> {
-    check_at(http, &format!("{REPO_URL}/releases/latest/download"), &public_key()?, VERSION)
+    check_at(http, &format!("{REPO_URL}/releases/latest/download"), &public_key()?, VERSION, Channel::current())
 }
 
-pub fn check_at(http: &Http, base: &str, key: &PKey<Public>, current: &str) -> Result<Option<Manifest>, String> {
-    let Some(json) = http.find(&format!("{base}/{MANIFEST}"), 64 << 10)? else {
+pub fn check_at(http: &Http, base: &str, key: &PKey<Public>, current: &str, channel: Channel) -> Result<Option<Manifest>, String> {
+    let manifest = channel.manifest();
+    let Some(json) = http.find(&format!("{base}/{manifest}"), 64 << 10)? else {
         return Err(t!("non risulta pubblicata nessuna versione ufficiale", "no official version appears to be published"));
     };
-    let sig = http.get(&format!("{base}/{MANIFEST}.sig"), 4 << 10)?;
+    let sig = http.get(&format!("{base}/{manifest}.sig"), 4 << 10)?;
     let m = verify_manifest(&json, &sig, key)?;
-    if !m.file.ends_with(EXTENSION) {
+    if !channel.accepts(&m.file) {
         return Err(t!("aggiornamento non valido", "invalid update"));
     }
     Ok(is_newer(&m.version, current).then_some(m))
@@ -98,18 +144,42 @@ pub fn download_at(http: &Http, base: &str, m: &Manifest, progress: &mut dyn FnM
 }
 
 pub fn old_path(exe: &Path) -> PathBuf {
-    exe.with_extension("old")
+    beside(exe, ".old")
+}
+
+fn beside(exe: &Path, suffix: &str) -> PathBuf {
+    let mut name = exe.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
 }
 
 /// Installa un file già verificato da `download`.
-pub fn install(file: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn install(m: &Manifest, bytes: &[u8]) -> Result<(), String> {
+    #[cfg(not(windows))]
+    if Channel::current() == Channel::LinuxPackage {
+        return install_deb(&m.file, bytes);
+    }
+    // Il programma tiene il nome che gli ha dato l'utente.
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    replace(&exe, bytes)?;
+    register_version(&exe, &m.version);
+    Ok(())
+}
+
+/// Se Certo è stato installato con certo-setup.exe, aggiorna anche la versione
+/// mostrata da Windows tra le app installate.
+fn register_version(exe: &Path, version: &str) {
     #[cfg(windows)]
-    {
-        let _ = file; // l'exe tiene il nome che ha già
-        replace(&std::env::current_exe().map_err(|e| e.to_string())?, bytes)
+    if exe.with_file_name("unins000.exe").exists() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("reg")
+            .args(["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Certo_is1", "/v", "DisplayVersion", "/d", version, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
     }
     #[cfg(not(windows))]
-    install_deb(file, bytes)
+    let _ = (exe, version);
 }
 
 /// Affida il pacchetto ad apt: è il sistema a chiedere la password di amministratore.
@@ -143,7 +213,7 @@ fn install_deb(file: &str, bytes: &[u8]) -> Result<(), String> {
     r
 }
 
-/// Sostituisce l'exe in uso: Windows permette di rinominarlo, non di sovrascriverlo.
+/// Sostituisce il programma in uso: si può rinominare, ma non sovrascrivere.
 pub fn replace(exe: &Path, bytes: &[u8]) -> Result<(), String> {
     let denied = |e: std::io::Error| {
         t!(
@@ -151,8 +221,10 @@ pub fn replace(exe: &Path, bytes: &[u8]) -> Result<(), String> {
             "cannot write to the app folder ({e}). Move it to a folder of yours, such as Documents"
         )
     };
-    let fresh = exe.with_extension("new");
+    let fresh = beside(exe, ".new");
     std::fs::write(&fresh, bytes).map_err(denied)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&fresh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(denied)?;
     let old = old_path(exe);
     let _ = std::fs::remove_file(&old);
     if let Err(e) = std::fs::rename(exe, &old) {
@@ -167,9 +239,9 @@ pub fn replace(exe: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Elimina la versione precedente lasciata da un aggiornamento su Windows.
+/// Elimina la versione precedente lasciata da un aggiornamento.
 pub fn cleanup() {
-    if cfg!(windows) && let Ok(exe) = std::env::current_exe() {
+    if Channel::current() != Channel::LinuxPackage && let Ok(exe) = std::env::current_exe() {
         let _ = std::fs::remove_file(old_path(&exe));
     }
 }

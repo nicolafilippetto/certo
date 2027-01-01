@@ -57,6 +57,14 @@ jobs:
       - name: Prova su Windows (avvio e incolla)
         shell: powershell
         run: .\tools\prova-windows.ps1
+      - name: Installer
+        run: |
+          choco upgrade innosetup -y --no-progress | Select-Object -Last 3
+          $iscc = Get-Item "C:\Program Files*\Inno Setup *\ISCC.exe" | Sort-Object { $_.VersionInfo.FileVersionRaw } | Select-Object -Last 1
+          & $iscc.FullName /Qp packaging\certo.iss
+      - name: Prova dell'installer (installazione, avvio, disinstallazione)
+        shell: powershell
+        run: .\tools\prova-setup.ps1
       - name: Licenze delle librerie incluse
         run: python tools/licenze.py THIRD-PARTY-LICENSES.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -65,8 +73,10 @@ jobs:
           name: certo-windows
           path: |
             target/release/certo.exe
+            target/release/certo-setup.exe
             THIRD-PARTY-LICENSES.txt
             schermata.png
+            schermata-setup.png
 
   # Si compila su Debian 12, la più vecchia supportata: così va bene anche per le successive.
   linux:
@@ -90,11 +100,12 @@ jobs:
       - name: Pacchetto
         run: |
           python3 tools/licenze.py target/licenze.txt x86_64-unknown-linux-gnu
-          tools/deb.sh target/release/certo target/licenze.txt deb
+          tools/deb.sh target/release/certo target/licenze.txt pacchetti
+          cp target/release/certo pacchetti/certo-linux-x86_64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: certo-linux
-          path: deb/*.deb
+          path: pacchetti/*
 
   prova-linux:
     needs: linux
@@ -109,9 +120,9 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: certo-linux
-          path: deb
+          path: pacchetti
       - name: Prova su Linux (installazione, avvio e incolla)
-        run: tools/prova-linux.sh deb/*.deb
+        run: tools/prova-linux.sh pacchetti
 
   release:
     if: startsWith(github.ref, 'refs/tags/v') || (inputs.pubblica && github.ref == 'refs/heads/main')
@@ -141,7 +152,7 @@ jobs:
           TAG=${TAG:-v$version}
           [ "$TAG" = "v$version" ] || { echo "::error::Il tag $TAG non corrisponde alla versione $version."; exit 1; }
           deb="certo_${version}_amd64.deb"
-          mkdir rel && cp out/target/release/certo.exe out/THIRD-PARTY-LICENSES.txt "out/$deb" rel/ && cd rel
+          mkdir rel && cp out/target/release/certo{,-setup}.exe out/THIRD-PARTY-LICENSES.txt "out/$deb" out/certo-linux-x86_64 rel/ && cd rel
           umask 077
           printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/k.pem"
           trap 'rm -f "$RUNNER_TEMP/k.pem"' EXIT
@@ -152,6 +163,7 @@ jobs:
           }
           firma certo.exe latest.json
           firma "$deb" latest-linux.json
+          firma certo-linux-x86_64 latest-linux-portable.json
           # Le versioni 0.x sono di prova: chi ha già Certo non viene avvisato.
           [[ $version == 0.* ]] && pre=true || pre=false
           options=(--title "Certo $version" --notes-file ../.github/release-notes.md "--prerelease=$pre")

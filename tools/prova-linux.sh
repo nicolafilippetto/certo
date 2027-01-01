@@ -1,9 +1,10 @@
 #!/bin/bash
 # Installa il pacchetto e prova l'app come farebbe una persona: avvio, Ctrl+V di un
-# testo e di un file copiato. Da eseguire come root in un sistema usa e getta:
-#   prova-linux.sh certo_X_amd64.deb [cartella per la foto]
+# testo e di un file copiato. Poi lo disinstalla e ripete la prova con il portable.
+# Da eseguire come root in un sistema usa e getta:
+#   prova-linux.sh CARTELLA_CON_I_PACCHETTI [cartella per la foto]
 set -euo pipefail
-deb=$(realpath "$1"); foto=$(realpath "${2:-.}")/schermata-linux.png
+deb=$(realpath "$1"/certo_*_amd64.deb); portable=$(realpath "$1"/certo-linux-x86_64); foto=$(realpath "${2:-.}")/schermata-linux.png
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 # Prima solo Certo: se manca una dipendenza nel pacchetto, l'avvio deve fallire.
@@ -17,8 +18,8 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=www.esempio.it -ad
 chown -R prova "$d"; touch "$foto"; chmod 666 "$foto"
 cat > "$d/sessione" <<'S'
 set -euo pipefail
-d=$1 foto=$2
-certo 2>"$d/log" & app=$!
+d=$1 foto=$2 programma=$3
+"$programma" 2>"$d/log" & app=$!
 trap 'kill $app 2>/dev/null || true' EXIT
 vedo() {
   for _ in $(seq 20); do
@@ -40,6 +41,12 @@ vedo 'www.esempio.it'
 printf 'file://%s/prova.key\n' "$d" | xclip -selection clipboard -t text/uri-list; incolla
 vedo 'è quella giusta'
 S
-su prova -c "LANG=it_IT.UTF-8 WINIT_X11_SCALE_FACTOR=2 xvfb-run -a -s '-screen 0 2200x1500x24' bash $d/sessione $d $foto"
+prova() {
+  su prova -c "LANG=it_IT.UTF-8 WINIT_X11_SCALE_FACTOR=2 xvfb-run -a -s '-screen 0 2200x1500x24' bash $d/sessione $d $foto $1"
+}
+prova certo
 apt-get remove -y -qq certo >/dev/null
 [ ! -e /usr/bin/certo ] && echo "ok: disinstallato"
+install -o prova -m 755 "$portable" "$d/certo-linux-x86_64"
+prova "$d/certo-linux-x86_64"
+echo "ok: portable"

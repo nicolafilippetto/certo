@@ -6,9 +6,12 @@
 - Checks revocation, intermediates and roots online, only when you ask
 - Supports post-quantum ML-DSA, SLH-DSA and ML-KEM
 
-**Windows 10 or later:** download `certo.exe` and open it, nothing to install. Windows may show a SmartScreen notice the first time.
+| | Windows 10 or later | Debian 12, Ubuntu 24.04 or later |
+|---|---|---|
+| **Portable** | `certo.exe` | `certo-linux-x86_64` |
+| **Installed** | `certo-setup.exe` | `certo_…_amd64.deb` |
 
-**Debian 12, Ubuntu 24.04 or later:** download the `.deb` package and run `sudo apt install ./certo_*_amd64.deb`.
+The other files are used by the app to verify updates. Windows may show a SmartScreen notice the first time.
 
 ---
 
@@ -20,6 +23,9 @@
 - Controlla online revoche, intermedi e root, solo quando lo chiedi
 - Supporta gli algoritmi post-quantum ML-DSA, SLH-DSA e ML-KEM
 
-**Windows 10 o successivo:** scarica `certo.exe` e aprilo, niente da installare. Al primo avvio Windows può mostrare un avviso di SmartScreen.
+| | Windows 10 o successivo | Debian 12, Ubuntu 24.04 o successivi |
+|---|---|---|
+| **Portable** | `certo.exe` | `certo-linux-x86_64` |
+| **Installato** | `certo-setup.exe` | `certo_…_amd64.deb` |
 
-**Debian 12, Ubuntu 24.04 o successivi:** scarica il pacchetto `.deb` ed esegui `sudo apt install ./certo_*_amd64.deb`.
+Gli altri file servono all'app per verificare gli aggiornamenti. Al primo avvio Windows può mostrare un avviso di SmartScreen.

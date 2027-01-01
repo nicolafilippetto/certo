@@ -1,5 +1,7 @@
 //! Ciò che cambia tra Windows e Linux: cartelle dell'utente e gestore dei file.
 
+#[cfg(not(windows))]
+use certo::update::Channel;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -42,12 +44,13 @@ fn config_dir() -> Option<PathBuf> {
     set.or_else(|| Some(std::env::home_dir()?.join(".config")))
 }
 
-/// Su Windows accanto all'exe, perché è portable; su Linux tra le impostazioni dell'utente.
+/// Accanto al programma se è portable; tra le impostazioni dell'utente con il pacchetto .deb.
 pub fn settings_path() -> Option<PathBuf> {
-    #[cfg(windows)]
-    return Some(std::env::current_exe().ok()?.with_extension("json"));
     #[cfg(not(windows))]
-    Some(config_dir()?.join("certo").join("certo.json"))
+    if Channel::current() == Channel::LinuxPackage {
+        return Some(config_dir()?.join("certo").join("certo.json"));
+    }
+    Some(std::env::current_exe().ok()?.with_extension("json"))
 }
 
 /// Su Linux la finestra non conosce il tema del desktop: si chiede a GNOME.
@@ -80,15 +83,4 @@ fn run(c: &mut Command) {
         // Su Linux un processo terminato resta in elenco finché nessuno lo attende.
         std::thread::spawn(move || child.wait());
     }
-}
-
-/// Il programma da riavviare dopo un aggiornamento: il file in uso è stato rinominato
-/// "certo.old" (Windows) o sostituito, e Linux lo segnala con " (deleted)".
-pub fn updated_exe() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    if cfg!(windows) {
-        return Some(if exe.extension().is_some_and(|e| e == "old") { exe.with_extension("exe") } else { exe });
-    }
-    let text = exe.to_str()?;
-    Some(text.strip_suffix(" (deleted)").unwrap_or(text).into())
 }

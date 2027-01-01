@@ -304,7 +304,7 @@ impl App {
                 let _ = tx.send(Event::UpdateProgress(n));
                 repaint.request_repaint();
             })
-            .and_then(|b| update::install(&m.file, &b));
+            .and_then(|b| update::install(&m, &b));
             let _ = tx.send(Event::UpdateReady(r));
         });
     }
@@ -476,7 +476,7 @@ impl App {
             Update::Restart(v) => {
                 ui.label(t!("Certo {v} è pronto. Firma verificata.", "Certo {v} is ready. Signature verified."));
                 if primary(ui, true, t!("Riavvia ora", "Restart now")).clicked()
-                    && let Some(exe) = desktop::updated_exe()
+                    && let Some(exe) = update::program()
                     && std::process::Command::new(exe).spawn().is_ok()
                 {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);

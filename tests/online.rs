@@ -190,37 +190,49 @@ fn pfx_letti_da_openssl_esterno() {
 #[test]
 #[ignore]
 fn ciclo_di_aggiornamento() {
-    use certo::update;
+    use certo::update::{self, Channel};
     certo::init();
     let (port, files) = serve();
     let base = format!("http://127.0.0.1:{port}");
-    let dir = std::env::temp_dir().join(format!("certo-upd-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let (manifest, file) = (update::MANIFEST, format!("certo{}", update::EXTENSION));
-    let script = r#"set -euo pipefail; M=$1; F=$2
-        openssl genpkey -algorithm ed25519 -out k.pem
-        openssl pkey -in k.pem -pubout -outform DER | tail -c 32 > pub
-        printf 'exe nuovo' > $F
-        printf '{"version":"%s","file":"%s","sha256":"%s","size":%s}' 9.0.0 $F "$(sha256sum $F | cut -d' ' -f1)" "$(stat -c %s $F)" > $M
-        openssl pkeyutl -sign -inkey k.pem -rawin -in $M | base64 -w0 > $M.sig"#;
-    assert!(std::process::Command::new("bash").args(["-c", script, "_", manifest, &file]).current_dir(&dir).status().unwrap().success());
-    let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
     let http = Http::default();
-    let signature = format!("{manifest}.sig");
-    let key = openssl::pkey::PKey::public_key_from_raw_bytes(&read("pub"), openssl::pkey::Id::ED25519).unwrap();
-    assert!(update::check_at(&http, &base, &key, "0.1.0").unwrap_err().contains("nessuna versione"));
-    for n in [manifest, &signature, &file] {
-        files.lock().unwrap().insert(format!("/{n}"), read(n));
+    for (channel, file) in Channel::ALL.into_iter().zip(["certo.exe", "certo_9.0.0_amd64.deb", "certo-linux-x86_64"]) {
+        let dir = std::env::temp_dir().join(format!("certo-upd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = channel.manifest();
+        let script = r#"set -euo pipefail; M=$1; F=$2
+            openssl genpkey -algorithm ed25519 -out k.pem
+            openssl pkey -in k.pem -pubout -outform DER | tail -c 32 > pub
+            printf 'exe nuovo' > $F
+            printf '{"version":"%s","file":"%s","sha256":"%s","size":%s}' 9.0.0 $F "$(sha256sum $F | cut -d' ' -f1)" "$(stat -c %s $F)" > $M
+            openssl pkeyutl -sign -inkey k.pem -rawin -in $M | base64 -w0 > $M.sig"#;
+        assert!(std::process::Command::new("bash").args(["-c", script, "_", manifest, file]).current_dir(&dir).status().unwrap().success());
+        let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
+        let signature = format!("{manifest}.sig");
+        let key = openssl::pkey::PKey::public_key_from_raw_bytes(&read("pub"), openssl::pkey::Id::ED25519).unwrap();
+        let check = |current: &str, c: Channel| update::check_at(&http, &base, &key, current, c);
+        assert!(check("0.1.0", channel).unwrap_err().contains("nessuna versione"));
+        for n in [manifest, &signature, file] {
+            files.lock().unwrap().insert(format!("/{n}"), read(n));
+        }
+        assert!(check("9.0.0", channel).unwrap().is_none());
+        let m = check("0.1.0", channel).unwrap().unwrap();
+        let bytes = update::download_at(&http, &base, &m, &mut |_| {}).unwrap();
+        let exe = dir.join("installato.exe");
+        std::fs::write(&exe, b"vecchio").unwrap();
+        update::replace(&exe, &bytes).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"exe nuovo");
+        // File sostituito sul server dopo la firma: rifiutato.
+        files.lock().unwrap().insert(format!("/{file}"), b"exe falso".to_vec());
+        assert!(update::download_at(&http, &base, &m, &mut |_| {}).is_err());
+        // Manifesto firmato, ma di un'altra variante: rifiutato.
+        for other in Channel::ALL.into_iter().filter(|c| *c != channel) {
+            let mut f = files.lock().unwrap();
+            f.insert(format!("/{}", other.manifest()), read(manifest));
+            f.insert(format!("/{}.sig", other.manifest()), read(&signature));
+            drop(f);
+            assert!(check("0.1.0", other).unwrap_err().contains("non valido"));
+        }
+        files.lock().unwrap().clear();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
-    assert!(update::check_at(&http, &base, &key, "9.0.0").unwrap().is_none());
-    let m = update::check_at(&http, &base, &key, "0.1.0").unwrap().unwrap();
-    let bytes = update::download_at(&http, &base, &m, &mut |_| {}).unwrap();
-    let exe = dir.join("installato.exe");
-    std::fs::write(&exe, b"vecchio").unwrap();
-    update::replace(&exe, &bytes).unwrap();
-    assert_eq!(std::fs::read(&exe).unwrap(), b"exe nuovo");
-    // Exe sostituito sul server dopo la firma: rifiutato.
-    files.lock().unwrap().insert(format!("/{file}"), b"exe falso".to_vec());
-    assert!(update::download_at(&http, &base, &m, &mut |_| {}).is_err());
-    std::fs::remove_dir_all(&dir).unwrap();
 }
