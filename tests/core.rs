@@ -74,7 +74,7 @@ fn intermedio_mancante_e_chiave_sbagliata() {
     let id = r.identities.iter().find(|i| i.title == "shop.esempio.it").unwrap();
     assert!(matches!(&id.trust, Trust::Missing { issuer, .. } if issuer == "Prova Intermedia"));
     assert!(has(id, Level::Error, "La chiave privata non corrisponde"));
-    assert!(r.loose.iter().any(|f| f.title.contains("Chiave senza certificato")));
+    assert!(r.loose.iter().flat_map(|l| &l.findings).any(|f| f.title.contains("Chiave senza certificato")));
 
     // L'intermedio che Windows ha già in archivio completa la catena, ma va segnalato.
     let trust = TrustStore { intermediates: vec![inter.cert.clone()], ..Default::default() };
@@ -181,7 +181,47 @@ fn csr_in_attesa() {
     setup();
     let k = by_name("ML-DSA-65");
     let r = ws(&[("k", key_pem(&k)), ("r", csr("nuovo.it", &k).to_pem().unwrap())]).analyze(&TrustStore::default());
-    assert!(r.loose.iter().any(|f| f.level == Level::Ok && f.title.contains("CSR")), "{:?}", r.loose);
+    assert_eq!((r.loose.len(), r.loose[0].members.len(), r.loose[0].level()), (1, 2, Level::Ok));
+    assert!(r.loose[0].findings[0].title.contains("CSR"));
+}
+
+/// Ogni elemento compare almeno in un gruppo, e con il certificato giusto.
+#[test]
+fn chi_va_con_chi() {
+    setup();
+    let (root, inter) = chain_with(ec(), ec());
+    let (k1, k2, k3) = (ec(), ec(), ec());
+    let a = Spec::new("a.it", &k1, Some(&inter), false).build();
+    let renewed = Spec::new("a.it", &k1, Some(&inter), false).build();
+    let b = Spec::new("b.it", &k2, Some(&inter), false).build();
+    let w = ws(&[
+        ("k3", key_pem(&k3)),
+        ("k2", key_pem(&k2)),
+        ("inter", pem(&inter.cert)),
+        ("a", pem(&a)),
+        ("k1", key_pem(&k1)),
+        ("b", pem(&b)),
+        ("csr-a", csr("a.it", &k1).to_pem().unwrap()),
+        ("a2", pem(&renewed)),
+        ("crl", crl(&inter, &[], 7).to_pem().unwrap()),
+        ("csr-c", csr("c.it", &ec()).to_pem().unwrap()),
+        ("root", pem(&root.cert)),
+    ]);
+    let r = w.analyze(&TrustStore::default());
+    let groups: Vec<Vec<&str>> = r.groups().map(|(m, _)| m.iter().map(|id| w.items.iter().find(|i| i.id == *id).unwrap().source.as_str()).collect()).collect();
+    assert_eq!(
+        groups,
+        [
+            vec!["a", "k1", "csr-a", "inter", "root", "crl"],
+            vec!["b", "k2", "inter", "root", "crl"],
+            vec!["a2", "k1", "csr-a", "inter", "root", "crl"],
+            vec!["k3"],
+            vec!["csr-c"],
+        ]
+    );
+    // La chiave di un altro certificato non è una chiave "sbagliata" per questo.
+    let r = ws(&[("a", pem(&a)), ("k1", key_pem(&k1)), ("b", pem(&b))]).analyze(&TrustStore::default());
+    assert!(has(&r.identities[1], Level::Info, "Chiave privata non caricata"), "{:?}", r.identities[1].findings);
 }
 
 #[test]

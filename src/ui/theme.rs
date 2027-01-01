@@ -25,7 +25,7 @@ pub fn card_fill(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode { rgb(0x23262C) } else { rgb(0xFFFFFF) }
 }
 
-fn border(ui: &Ui) -> Color32 {
+pub fn border(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode { rgb(0x363B44) } else { rgb(0xDDE1E7) }
 }
 

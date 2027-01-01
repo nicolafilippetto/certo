@@ -2,9 +2,10 @@
 
 use super::theme::*;
 use super::request::Reminder;
+use super::details::{kind_and_title, kind_color};
 use super::{App, Tab, finding_row};
 use certo::algo::Class;
-use certo::analyze::{Identity, Level, Link, Origin, Revocation, Signature, Trust};
+use certo::analyze::{Identity, Item, Level, Link, Loose, Origin, Revocation, Signature, Trust};
 use certo::info;
 use certo::request::Form;
 use eframe::egui::{self, RichText, Ui};
@@ -18,8 +19,7 @@ impl App {
         let mut open_key = None;
         let mut forget = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            self.identity_picker(ui);
-            if let Some(id) = self.report.identities.get(self.identity) {
+            if let Some(id) = self.report.identities.get(self.group) {
                 card(ui, |ui| header(ui, id, &mut go, &mut renew));
                 if let Some(r) = self.settings.requests.iter().find(|r| r.matches(&id.cert)) {
                     card(ui, |ui| awaited(ui, r, id.key.is_some(), &mut open_key, &mut forget));
@@ -40,16 +40,10 @@ impl App {
                     card(ui, |ui| host_test(ui, id, &mut self.host));
                 }
             }
-            if !self.report.loose.is_empty() {
-                card(ui, |ui| {
-                    for f in &self.report.loose {
-                        finding_row(ui, f);
-                    }
-                });
-            } else if self.report.identities.is_empty() {
-                card(ui, |ui| {
-                    ui.label(t!("Nessun certificato fra i file caricati: aggiungine uno per verificarlo.", "No certificate among the loaded files: add one to check it."));
-                });
+            if let Some(l) = self.group.checked_sub(self.report.identities.len()).and_then(|n| self.report.loose.get(n))
+                && let Some(item) = self.ws.items.iter().find(|i| Some(&i.id) == l.members.first())
+            {
+                card(ui, |ui| loose(ui, item, l));
             }
         });
         if let Some(tab) = go {
@@ -58,7 +52,7 @@ impl App {
         if newer {
             self.use_newer();
         }
-        if renew && let Some(id) = self.report.identities.get(self.identity) {
+        if renew && let Some(id) = self.report.identities.get(self.group) {
             self.request.prefill(Form::from_cert(&id.cert));
             self.tab = Tab::Request;
         }
@@ -69,23 +63,18 @@ impl App {
             self.forget_request(&fp);
         }
     }
+}
 
-    /// Scelta del certificato quando ne sono stati caricati più d'uno.
-    pub(super) fn identity_picker(&mut self, ui: &mut Ui) {
-        if self.report.identities.len() < 2 {
-            return;
-        }
-        let before = self.identity;
-        ui.horizontal_wrapped(|ui| {
-            for (n, id) in self.report.identities.iter().enumerate() {
-                status_icon(ui, id.level(), 14.0);
-                ui.selectable_value(&mut self.identity, n, &id.title);
-                ui.add_space(6.0);
-            }
-        });
-        if before != self.identity {
-            self.export.invalidate();
-        }
+/// Un elemento che non va con nessun certificato.
+fn loose(ui: &mut Ui, item: &Item, l: &Loose) {
+    let (kind, title) = kind_and_title(&item.object);
+    let color = kind_color(ui, &item.object);
+    chip(ui, &kind, color);
+    ui.add(egui::Label::new(strong(title, 21.0)).truncate());
+    ui.label(weak(&item.source));
+    ui.add_space(4.0);
+    for f in &l.findings {
+        finding_row(ui, f);
     }
 }
 

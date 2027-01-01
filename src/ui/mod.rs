@@ -5,7 +5,7 @@ mod request;
 mod theme;
 mod verdict;
 
-use certo::analyze::{Finding, Fp, Level, Report, Workspace};
+use certo::analyze::{Finding, Fp, Item, Level, Report, Workspace};
 use certo::load::{self, Object};
 use certo::net::Http;
 use certo::online;
@@ -74,8 +74,14 @@ pub struct App {
     trust: TrustStore,
     report: Report,
     tab: Tab,
-    identity: usize,
+    /// Gruppo ed elemento scelti nell'elenco a sinistra: valgono per tutte le schede.
+    group: usize,
     selected: Option<Fp>,
+    /// Da mettere in primo piano al prossimo `refresh`.
+    added: Vec<Fp>,
+    reveal: bool,
+    /// Quante volte è stato incollato del testo, per distinguere gli elementi.
+    pasted: usize,
     pending: Vec<Pending>,
     password: Zeroizing<String>,
     password_error: bool,
@@ -112,8 +118,11 @@ impl App {
             trust: TrustStore::load(),
             report: Report::default(),
             tab: Tab::Verdict,
-            identity: 0,
+            group: 0,
             selected: None,
+            added: vec![],
+            reveal: false,
+            pasted: 0,
             pending: vec![],
             password: Default::default(),
             password_error: false,
@@ -193,9 +202,8 @@ impl App {
                 for n in l.notes {
                     self.say(Level::Warning, t!("«{name}»: {n}", "“{name}”: {n}"));
                 }
-                let added = self.ws.add(&name, l.objects);
-                if added == 0 && total > 0 && !locked {
-                    self.say(Level::Info, t!("«{name}»: contenuto già caricato.", "“{name}”: already loaded."));
+                if self.add(&name, l.objects) == 0 && total > 0 && !locked {
+                    self.say(Level::Info, t!("«{name}»: è già nell'elenco.", "“{name}”: already in the list."));
                 }
                 if locked {
                     self.pending.push(Pending { name, bytes });
@@ -205,13 +213,18 @@ impl App {
         }
     }
 
+    fn add(&mut self, source: &str, objects: Vec<load::Found>) -> usize {
+        self.added.extend(objects.iter().map(|f| f.object.id()));
+        self.ws.add(source, objects)
+    }
+
     fn unlock(&mut self) {
         let mut opened = false;
         let mut still = Vec::new();
         for p in std::mem::take(&mut self.pending) {
             match load::load(&p.bytes, Some(&self.password)) {
                 Ok(l) if !l.locked => {
-                    self.ws.add(&p.name, l.objects);
+                    self.add(&p.name, l.objects);
                     opened = true;
                 }
                 _ => still.push(p),
@@ -230,22 +243,38 @@ impl App {
     }
 
     fn refresh(&mut self) {
-        let current = self.report.identities.get(self.identity).map(|i| info::fingerprint(&i.cert));
+        let main = self.members().first().copied();
         self.report = self.ws.analyze(&self.trust);
-        self.identity = current
-            .and_then(|fp| self.report.identities.iter().position(|i| info::fingerprint(&i.cert) == fp))
+        let find = |test: &dyn Fn(&[Fp]) -> bool| self.report.groups().position(|(m, _)| test(m));
+        self.group = find(&|m| main.is_some() && m.first() == main.as_ref())
+            .or_else(|| find(&|m| self.selected.is_some_and(|s| m.contains(&s))))
             .unwrap_or(0);
-        if self.selected.is_none_or(|s| !self.ws.items.iter().any(|i| i.id == s)) {
-            self.selected = self.ws.items.first().map(|i| i.id);
+        // Ciò che è appena arrivato va in primo piano, se non è già nel gruppo scelto.
+        let added = std::mem::take(&mut self.added);
+        let new = |m: &[Fp]| m.iter().any(|i| added.contains(i));
+        if !new(self.members())
+            && let Some(n) = find(&new)
+        {
+            self.group = n;
+            self.reveal = true;
+        }
+        if self.selected.is_none_or(|s| !self.members().contains(&s)) {
+            self.selected = self.members().first().copied();
         }
         self.details = None;
         self.export.invalidate();
+    }
+
+    /// Gli elementi del gruppo scelto.
+    fn members(&self) -> &[Fp] {
+        self.report.groups().nth(self.group).map_or(&[], |(m, _)| m)
     }
 
     fn clear(&mut self) {
         self.ws = Workspace::default();
         self.messages.clear();
         self.newer.clear();
+        self.pasted = 0;
         self.host.clear();
         self.export = Default::default();
         self.request = Default::default();
@@ -461,7 +490,7 @@ impl App {
         ui.horizontal(|ui| match &self.update {
             Update::None => {}
             Update::Available(m) => {
-                let (v, mb) = (&m.version, m.size as f64 / 1e6);
+                let (v, mb) = (&m.version, m.file.size as f64 / 1e6);
                 ui.label(t!("È disponibile Certo {v} ({mb:.0} MB).", "Certo {v} is available ({mb:.0} MB)."));
                 if primary(ui, true, t!("Scarica e installa", "Download and install")).clicked() {
                     start = Some(m.clone());
@@ -471,7 +500,7 @@ impl App {
             }
             Update::Downloading(m, n) => {
                 ui.label(t!("Scarico l'aggiornamento…", "Downloading the update…"));
-                ui.add(egui::ProgressBar::new(*n as f32 / m.size.max(1) as f32).desired_width(260.0).show_percentage());
+                ui.add(egui::ProgressBar::new(*n as f32 / m.file.size.max(1) as f32).desired_width(260.0).show_percentage());
             }
             Update::Restart(v) => {
                 ui.label(t!("Certo {v} è pronto. Firma verificata.", "Certo {v} is ready. Signature verified."));
@@ -502,55 +531,56 @@ impl App {
 
     fn file_list(&mut self, ui: &mut Ui) {
         ui.add_space(4.0);
-        ui.label(small(t!("CONTENUTO DEI FILE", "FILE CONTENTS")));
         let mut remove = None;
         let mut select = None;
+        let certs = self.report.identities.len();
+        let reveal = std::mem::take(&mut self.reveal);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            for item in &self.ws.items {
-                let on = self.tab == Tab::Details && self.selected == Some(item.id);
-                let (kind, title) = details::kind_and_title(&item.object);
-                let fill = if on { ui.visuals().selection.bg_fill } else { card_fill(ui) };
-                let r = egui::Frame::new().fill(fill).corner_radius(6).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
+            for (n, (members, level)) in self.report.groups().enumerate() {
+                if n == 0 && certs > 0 {
+                    ui.label(small(t!("CERTIFICATI", "CERTIFICATES")));
+                } else if n == certs {
+                    ui.label(small(t!("SENZA CERTIFICATO", "WITHOUT A CERTIFICATE")));
+                }
+                let chosen = n == self.group;
+                let line = if chosen { accent(ui) } else { border(ui) };
+                let card = egui::Frame::new().fill(card_fill(ui)).stroke(Stroke::new(1.0, line)).corner_radius(8).inner_margin(4).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.horizontal(|ui| {
-                        let color = details::kind_color(ui, &item.object);
-                        ui.label(RichText::new(kind).small().color(color));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().button_padding = egui::vec2(5.0, 0.0);
-                            ui.spacing_mut().interact_size.y = 16.0;
-                            let x = egui::Button::new(weak("×")).frame(false);
-                            if ui.add(x).on_hover_text(t!("Togli dall'elenco", "Remove from the list")).clicked() {
-                                remove = Some(item.id);
-                            }
-                        });
-                    });
-                    ui.add(egui::Label::new(title).truncate().selectable(false));
-                    ui.add(egui::Label::new(small(&item.source)).truncate().selectable(false));
-                });
-                let hit = ui.interact(r.response.rect, ui.scope_id().with(item.id), egui::Sense::click());
-                if hit.hovered() {
-                    let c = ui.visuals().widgets.hovered.bg_stroke;
-                    ui.painter().rect_stroke(r.response.rect, 6, c, egui::StrokeKind::Inside);
-                }
-                if hit.clicked() {
-                    // La × sta dentro la scheda: il clic nell'angolo vale come rimozione.
-                    let corner = egui::Rect::from_min_size(r.response.rect.right_top() - egui::vec2(32.0, 0.0), egui::vec2(32.0, 28.0));
-                    if hit.interact_pointer_pos().is_some_and(|p| corner.contains(p)) {
-                        remove = Some(item.id);
-                    } else {
-                        select = Some(item.id);
+                    let items = members.iter().filter_map(|id| self.ws.items.iter().find(|i| i.id == *id));
+                    let mut main = None;
+                    for item in items {
+                        let on = chosen && self.selected == Some(item.id);
+                        match list_row(ui, n, item, *main.get_or_insert(item.id) == item.id, level, on) {
+                            Some(Click::Select) => select = Some((n, item.id)),
+                            Some(Click::Remove) => remove = Some(item.id),
+                            None => {}
+                        }
                     }
+                    if self.report.identities.get(n).is_some_and(|i| i.key.is_none() && !info::is_ca(&i.cert)) {
+                        ui.horizontal(|ui| {
+                            ui.add_space(30.0);
+                            ui.label(small(t!("Manca la chiave privata", "No private key")));
+                        });
+                    }
+                });
+                if chosen && reveal {
+                    card.response.scroll_to_me(None);
                 }
             }
         });
         if let Some(id) = remove {
             self.ws.remove(&id);
             if self.ws.items.is_empty() { self.clear() } else { self.refresh() }
-        } else if let Some(id) = select {
+        } else if let Some((n, id)) = select {
             self.selected = Some(id);
-            self.tab = Tab::Details;
+            if self.tab == Tab::Request {
+                self.tab = Tab::Verdict;
+            }
+            if self.group != n {
+                self.group = n;
+                self.export.invalidate();
+            }
         }
     }
 
@@ -698,7 +728,14 @@ impl App {
         if self.tab == Tab::Request {
             self.tab = Tab::Verdict;
         }
-        self.open_bytes(t!("testo incollato", "pasted text"), text);
+        let (name, n) = (t!("testo incollato", "pasted text"), self.pasted + 1);
+        self.open_bytes(name.clone(), text);
+        // Numerati, altrimenti nell'elenco sarebbero tutti uguali.
+        let items = self.ws.items.iter_mut().map(|i| &mut i.source);
+        for s in items.chain(self.pending.iter_mut().map(|p| &mut p.name)).filter(|s| **s == name) {
+            *s = format!("{name} {n}");
+            self.pasted = n;
+        }
         self.refresh();
     }
 }
@@ -716,7 +753,7 @@ impl eframe::App for App {
             egui::Panel::top("update").frame(frame).show(ui, |ui| self.update_bar(ui));
         }
         if !self.ws.items.is_empty() {
-            egui::Panel::left("files").default_size(250.0).size_range(190.0..=420.0).show(ui, |ui| self.file_list(ui));
+            egui::Panel::left("files").default_size(290.0).size_range(190.0..=420.0).show(ui, |ui| self.file_list(ui));
         }
         let frame = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(18, 12));
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
@@ -769,6 +806,63 @@ impl App {
             self.messages.remove(n);
         }
     }
+}
+
+enum Click {
+    Select,
+    Remove,
+}
+
+/// Una riga dell'elenco. Il primo elemento del gruppo ha lo stato, gli altri rientrano.
+fn list_row(ui: &mut Ui, group: usize, item: &Item, first: bool, level: Level, on: bool) -> Option<Click> {
+    let (kind, title) = details::kind_and_title(&item.object);
+    let fill = if on { ui.visuals().selection.bg_fill } else { egui::Color32::TRANSPARENT };
+    let margin = egui::Margin { left: 6, right: 6, top: 4, bottom: 5 };
+    let row = egui::Frame::new().fill(fill).corner_radius(5).inner_margin(margin).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            if first {
+                status_icon(ui, level, 16.0);
+            } else {
+                ui.add_space(24.0);
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let line = |text: RichText| egui::Label::new(text).truncate().selectable(false);
+                // Accanto al tipo, la scadenza distingue due certificati con lo stesso nome.
+                let beside = match &item.object {
+                    Object::Cert(c) if first => Some(t!("fino al {0}", "until {0}", info::date(c.not_after()))),
+                    _ if first => None,
+                    _ => Some(item.source.clone()),
+                };
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 16.0), Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().interact_size.y = 16.0;
+                    ui.spacing_mut().button_padding = egui::vec2(5.0, 0.0);
+                    ui.add(egui::Button::new(weak("×")).frame(false)).on_hover_text(t!("Togli dall'elenco", "Remove from the list"));
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add(line(RichText::new(kind).small().color(details::kind_color(ui, &item.object))));
+                        if let Some(text) = beside {
+                            ui.add(line(small(text)));
+                        }
+                    });
+                });
+                ui.add(line(RichText::new(title)));
+                if first {
+                    ui.add(line(small(&item.source)));
+                }
+            });
+        });
+    });
+    let rect = row.response.rect;
+    let hit = ui.interact(rect, ui.scope_id().with((group, item.id)), egui::Sense::click()).on_hover_text(&item.source);
+    if hit.hovered() {
+        let c = ui.visuals().widgets.hovered.bg_stroke;
+        ui.painter().rect_stroke(rect, 5, c, egui::StrokeKind::Inside);
+    }
+    // La × sta dentro la riga: il clic nell'angolo vale come rimozione.
+    let corner = egui::Rect::from_min_size(rect.right_top() - egui::vec2(28.0, 0.0), egui::vec2(28.0, 24.0));
+    hit.clicked().then(|| if hit.interact_pointer_pos().is_some_and(|p| corner.contains(p)) { Click::Remove } else { Click::Select })
 }
 
 pub fn finding_row(ui: &mut Ui, f: &Finding) {

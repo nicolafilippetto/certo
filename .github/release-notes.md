@@ -8,10 +8,10 @@
 
 | | Windows 10 or later | Debian 12, Ubuntu 24.04 or later |
 |---|---|---|
-| **Portable** | `certo.exe` | `certo-linux-x86_64` |
-| **Installed** | `certo-setup.exe` | `certo_…_amd64.deb` |
+| **Portable** | `Certo-Windows-Portable.exe` | `Certo-Debian-Ubuntu-Portable` |
+| **Installed** | `Certo-Windows-Installer.exe` | `Certo-Debian-Ubuntu-Installer.deb` |
 
-The other files are used by the app to verify updates. Windows may show a SmartScreen notice the first time.
+The app uses `update.txt` to verify updates. Windows may show a SmartScreen notice the first time.
 
 ---
 
@@ -25,7 +25,7 @@ The other files are used by the app to verify updates. Windows may show a SmartS
 
 | | Windows 10 o successivo | Debian 12, Ubuntu 24.04 o successivi |
 |---|---|---|
-| **Portable** | `certo.exe` | `certo-linux-x86_64` |
-| **Installato** | `certo-setup.exe` | `certo_…_amd64.deb` |
+| **Portable** | `Certo-Windows-Portable.exe` | `Certo-Debian-Ubuntu-Portable` |
+| **Installato** | `Certo-Windows-Installer.exe` | `Certo-Debian-Ubuntu-Installer.deb` |
 
-Gli altri file servono all'app per verificare gli aggiornamenti. Al primo avvio Windows può mostrare un avviso di SmartScreen.
+`update.txt` serve all'app per verificare gli aggiornamenti. Al primo avvio Windows può mostrare un avviso di SmartScreen.

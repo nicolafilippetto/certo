@@ -4,7 +4,7 @@
 # Da eseguire come root in un sistema usa e getta:
 #   prova-linux.sh CARTELLA_CON_I_PACCHETTI [cartella per la foto]
 set -euo pipefail
-deb=$(realpath "$1"/certo_*_amd64.deb); portable=$(realpath "$1"/certo-linux-x86_64); foto=$(realpath "${2:-.}")/schermata-linux.png
+deb=$(realpath "$1/Certo-Debian-Ubuntu-Installer.deb"); portable=$(realpath "$1/Certo-Debian-Ubuntu-Portable"); foto=$(realpath "${2:-.}")/schermata-linux.png
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 # Prima solo Certo: se manca una dipendenza nel pacchetto, l'avvio deve fallire.
@@ -47,6 +47,6 @@ prova() {
 prova certo
 apt-get remove -y -qq certo >/dev/null
 [ ! -e /usr/bin/certo ] && echo "ok: disinstallato"
-install -o prova -m 755 "$portable" "$d/certo-linux-x86_64"
-prova "$d/certo-linux-x86_64"
+install -o prova -m 755 "$portable" "$d/Certo-Debian-Ubuntu-Portable"
+prova "$d/Certo-Debian-Ubuntu-Portable"
 echo "ok: portable"

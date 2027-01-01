@@ -7,19 +7,27 @@ fn accetta_solo_manifesti_firmati() {
     certo::init();
     let key = PKey::generate_ed25519().unwrap();
     let public = PKey::public_key_from_raw_bytes(&key.raw_public_key().unwrap(), Id::ED25519).unwrap();
-    let sign = |j: &[u8]| openssl::base64::encode_block(&Signer::new_without_digest(&key).unwrap().sign_oneshot_to_vec(j).unwrap());
-    let json = br#"{"version":"1.2.0","file":"certo.exe","sha256":"00","size":10}"#;
-    let sig = sign(json);
-    assert_eq!(verify_manifest(json, sig.as_bytes(), &public).unwrap().version, "1.2.0");
-    let altered = String::from_utf8_lossy(json).replace("1.2.0", "1.3.0");
-    assert!(verify_manifest(altered.as_bytes(), sig.as_bytes(), &public).is_err());
+    let sign = |j: &str| {
+        let sig = Signer::new_without_digest(&key).unwrap().sign_oneshot_to_vec(j.as_bytes()).unwrap();
+        format!("{j}\n{}\n", openssl::base64::encode_block(&sig))
+    };
+    let json = |file: &str| format!(r#"{{"version":"1.2.0","files":{{"windows":{{"file":"{file}","sha256":"00","size":10}}}}}}"#);
+    let check = |text: &str, k| verify_manifest(text.as_bytes(), k, Channel::Windows);
+    let good = sign(&json("Certo.exe"));
+    let m = check(&good, &public).unwrap();
+    assert_eq!((m.version.as_str(), m.file.file.as_str()), ("1.2.0", "Certo.exe"));
+    assert!(check(&good.replace("1.2.0", "1.3.0"), &public).is_err());
     let other = PKey::generate_ed25519().unwrap();
     let other = PKey::public_key_from_raw_bytes(&other.raw_public_key().unwrap(), Id::ED25519).unwrap();
-    assert!(verify_manifest(json, sig.as_bytes(), &other).is_err());
-    assert!(verify_manifest(json, b"", &public).is_err());
+    assert!(check(&good, &other).is_err());
+    assert!(check(&json("Certo.exe"), &public).is_err());
+    assert!(check(&format!("{}\n", json("Certo.exe")), &public).is_err());
+    // Firmato, ma senza un file per questa variante.
+    assert!(verify_manifest(good.as_bytes(), &public, Channel::LinuxPackage).is_err());
     // Firmato, ma con un nome di file che uscirebbe dalla cartella.
-    let evil = br#"{"version":"1.2.0","file":"../x.exe","sha256":"00","size":10}"#;
-    assert!(verify_manifest(evil, sign(evil).as_bytes(), &public).is_err());
+    for evil in ["../x.exe", "..", ""] {
+        assert!(check(&sign(&json(evil)), &public).is_err());
+    }
 }
 
 #[test]

@@ -24,7 +24,7 @@ WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir=..\target\release
-OutputBaseFilename=certo-setup
+OutputBaseFilename=Certo-Windows-Installer
 CloseApplications=yes
 
 [Languages]

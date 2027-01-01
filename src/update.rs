@@ -1,12 +1,13 @@
-//! Aggiornamenti: un manifesto firmato Ed25519 nella release GitHub indica
-//! versione e SHA-256 del file da installare. Senza firma valida non si installa nulla.
+//! Aggiornamenti: nella release GitHub, `update.txt` ha nella prima riga versione e
+//! SHA-256 dei file (JSON) e nella seconda la firma Ed25519 della prima. Senza firma valida non si installa nulla.
 
 use crate::net::Http;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use openssl::pkey::{Id, PKey, Public};
 use openssl::sign::Verifier;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -17,8 +18,9 @@ const MAX_SIZE: u64 = 200 << 20;
 /// Dove il pacchetto .deb mette il programma.
 const PACKAGED: &str = "/usr/bin/certo";
 
-/// Com'è arrivato Certo su questo PC. Ogni variante ha il suo manifesto e accetta
-/// solo il suo file, così un manifesto firmato per un'altra non viene installato.
+const MANIFEST: &str = "update.txt";
+
+/// Com'è arrivato Certo su questo PC: ogni variante si aggiorna con il proprio file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Channel {
     Windows,
@@ -39,19 +41,12 @@ impl Channel {
         }
     }
 
-    pub fn manifest(self) -> &'static str {
+    /// Come si chiama in `update.txt`.
+    pub fn name(self) -> &'static str {
         match self {
-            Channel::Windows => "latest.json",
-            Channel::LinuxPackage => "latest-linux.json",
-            Channel::LinuxPortable => "latest-linux-portable.json",
-        }
-    }
-
-    pub fn accepts(self, file: &str) -> bool {
-        match self {
-            Channel::Windows => file == "certo.exe",
-            Channel::LinuxPackage => file.ends_with(".deb"),
-            Channel::LinuxPortable => file == "certo-linux-x86_64",
+            Channel::Windows => "windows",
+            Channel::LinuxPackage => "linux-package",
+            Channel::LinuxPortable => "linux-portable",
         }
     }
 }
@@ -64,12 +59,24 @@ pub fn program() -> Option<PathBuf> {
     Some(original.unwrap_or(exe))
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct Manifest {
-    pub version: String,
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct File {
     pub file: String,
     pub sha256: String,
     pub size: u64,
+}
+
+#[derive(Deserialize)]
+struct Signed {
+    version: String,
+    files: HashMap<String, File>,
+}
+
+/// La versione pubblicata e il file adatto a questo PC.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Manifest {
+    pub version: String,
+    pub file: File,
 }
 
 pub fn releases_url() -> String {
@@ -96,20 +103,20 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
     matches!((parse_version(candidate), parse_version(current)), (Some(a), Some(b)) if a > b)
 }
 
-pub fn verify_manifest(json: &[u8], signature_b64: &[u8], key: &PKey<Public>) -> Result<Manifest, String> {
+pub fn verify_manifest(signed: &[u8], key: &PKey<Public>, channel: Channel) -> Result<Manifest, String> {
     let bad = || t!("la firma dell'aggiornamento non è valida", "the update signature is not valid");
-    let text = std::str::from_utf8(signature_b64).map_err(|_| bad())?;
-    let sig = B64.decode(text.split_whitespace().collect::<String>()).map_err(|_| bad())?;
+    let (json, signature) = std::str::from_utf8(signed).ok().and_then(|t| t.split_once('\n')).ok_or_else(bad)?;
+    let signature = B64.decode(signature.trim()).map_err(|_| bad())?;
     let mut v = Verifier::new_without_digest(key).map_err(|_| bad())?;
-    if !v.verify_oneshot(&sig, json).unwrap_or(false) {
+    if !v.verify_oneshot(&signature, json.as_bytes()).unwrap_or(false) {
         return Err(bad());
     }
-    let m: Manifest = serde_json::from_slice(json).map_err(|e| e.to_string())?;
-    let safe = !m.file.is_empty() && m.file.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
-    if !safe || parse_version(&m.version).is_none() || m.size > MAX_SIZE {
-        return Err(t!("aggiornamento non valido", "invalid update"));
+    let mut s: Signed = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let safe = |f: &File| f.size <= MAX_SIZE && f.file.starts_with(|c: char| c.is_ascii_alphanumeric()) && f.file.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    match s.files.remove(channel.name()) {
+        Some(file) if safe(&file) && parse_version(&s.version).is_some() => Ok(Manifest { version: s.version, file }),
+        _ => Err(t!("aggiornamento non valido", "invalid update")),
     }
-    Ok(m)
 }
 
 /// `Ok(None)` = già aggiornato.
@@ -118,26 +125,21 @@ pub fn check(http: &Http) -> Result<Option<Manifest>, String> {
 }
 
 pub fn check_at(http: &Http, base: &str, key: &PKey<Public>, current: &str, channel: Channel) -> Result<Option<Manifest>, String> {
-    let manifest = channel.manifest();
-    let Some(json) = http.find(&format!("{base}/{manifest}"), 64 << 10)? else {
+    let Some(signed) = http.find(&format!("{base}/{MANIFEST}"), 64 << 10)? else {
         return Err(t!("non risulta pubblicata nessuna versione ufficiale", "no official version appears to be published"));
     };
-    let sig = http.get(&format!("{base}/{manifest}.sig"), 4 << 10)?;
-    let m = verify_manifest(&json, &sig, key)?;
-    if !channel.accepts(&m.file) {
-        return Err(t!("aggiornamento non valido", "invalid update"));
-    }
+    let m = verify_manifest(&signed, key, channel)?;
     Ok(is_newer(&m.version, current).then_some(m))
 }
 
 pub fn download(http: &Http, m: &Manifest, progress: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
-    download_at(http, &format!("{REPO_URL}/releases/download/v{}", m.version), m, progress)
+    download_at(http, &format!("{REPO_URL}/releases/download/v{}", m.version), &m.file, progress)
 }
 
-pub fn download_at(http: &Http, base: &str, m: &Manifest, progress: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
-    let bytes = http.get_with(&format!("{base}/{}", m.file), m.size, progress)?;
+pub fn download_at(http: &Http, base: &str, f: &File, progress: &mut dyn FnMut(u64)) -> Result<Vec<u8>, String> {
+    let bytes = http.get_with(&format!("{base}/{}", f.file), f.size, progress)?;
     let hash: String = crate::info::sha256(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-    if bytes.len() as u64 != m.size || !hash.eq_ignore_ascii_case(&m.sha256) {
+    if bytes.len() as u64 != f.size || !hash.eq_ignore_ascii_case(&f.sha256) {
         return Err(t!("il file scaricato non corrisponde a quello firmato", "the downloaded file does not match the signed one"));
     }
     Ok(bytes)
@@ -157,7 +159,7 @@ fn beside(exe: &Path, suffix: &str) -> PathBuf {
 pub fn install(m: &Manifest, bytes: &[u8]) -> Result<(), String> {
     #[cfg(not(windows))]
     if Channel::current() == Channel::LinuxPackage {
-        return install_deb(&m.file, bytes);
+        return install_deb(&m.file.file, bytes);
     }
     // Il programma tiene il nome che gli ha dato l'utente.
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -166,7 +168,7 @@ pub fn install(m: &Manifest, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Se Certo è stato installato con certo-setup.exe, aggiorna anche la versione
+/// Se Certo è stato installato con l'installer, aggiorna anche la versione
 /// mostrata da Windows tra le app installate.
 fn register_version(exe: &Path, version: &str) {
     #[cfg(windows)]

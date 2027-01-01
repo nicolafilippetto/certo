@@ -90,8 +90,8 @@ Pick a file from the [latest release](https://github.com/nicolafilippetto/certo/
 
 | | Windows 10 or later | Debian 12, Ubuntu 24.04 or later |
 |---|---|---|
-| **Portable:** open it, nothing to install | `certo.exe` | `certo-linux-x86_64` |
-| **Installed:** menu icon, clean uninstall | `certo-setup.exe` | `certo_…_amd64.deb` |
+| **Portable:** open it, nothing to install | `Certo-Windows-Portable.exe` | `Certo-Debian-Ubuntu-Portable` |
+| **Installed:** menu icon, clean uninstall | `Certo-Windows-Installer.exe` | `Certo-Debian-Ubuntu-Installer.deb` |
 
 They all run on 64-bit Intel/AMD PCs, do the same things and update from inside the app. With the `.deb` package, the system asks for the administrator password before updating.
 
@@ -100,14 +100,14 @@ They all run on 64-bit Intel/AMD PCs, do the same things and update from inside 
 **Linux:** install the package from the folder where you saved it:
 
 ```
-sudo apt install ./certo_*_amd64.deb
+sudo apt install ./Certo-Debian-Ubuntu-Installer.deb
 ```
 
 Or make the portable file executable and run it:
 
 ```
-chmod +x certo-linux-x86_64
-./certo-linux-x86_64
+chmod +x Certo-Debian-Ubuntu-Portable
+./Certo-Debian-Ubuntu-Portable
 ```
 
 **Not supported yet:** Java keystores in the old JKS format.
@@ -216,8 +216,8 @@ Scegli un file dall'[ultima versione](https://github.com/nicolafilippetto/certo/
 
 | | Windows 10 o successivo | Debian 12, Ubuntu 24.04 o successivi |
 |---|---|---|
-| **Portable:** lo apri, niente da installare | `certo.exe` | `certo-linux-x86_64` |
-| **Installato:** icona nel menu, disinstallazione pulita | `certo-setup.exe` | `certo_…_amd64.deb` |
+| **Portable:** lo apri, niente da installare | `Certo-Windows-Portable.exe` | `Certo-Debian-Ubuntu-Portable` |
+| **Installato:** icona nel menu, disinstallazione pulita | `Certo-Windows-Installer.exe` | `Certo-Debian-Ubuntu-Installer.deb` |
 
 Sono tutti per PC Intel/AMD a 64 bit, fanno le stesse cose e si aggiornano dall'app. Con il pacchetto `.deb`, prima di aggiornare il sistema chiede la password di amministratore.
 
@@ -226,14 +226,14 @@ Sono tutti per PC Intel/AMD a 64 bit, fanno le stesse cose e si aggiornano dall'
 **Linux:** installa il pacchetto dalla cartella in cui l'hai salvato:
 
 ```
-sudo apt install ./certo_*_amd64.deb
+sudo apt install ./Certo-Debian-Ubuntu-Installer.deb
 ```
 
 Oppure rendi eseguibile il file portable e avvialo:
 
 ```
-chmod +x certo-linux-x86_64
-./certo-linux-x86_64
+chmod +x Certo-Debian-Ubuntu-Portable
+./Certo-Debian-Ubuntu-Portable
 ```
 
 **Non ancora supportati:** i keystore Java nel vecchio formato JKS.

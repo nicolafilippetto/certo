@@ -1,0 +1,25 @@
+name: Release
+
+# Si pubblica a mano da GitHub: Releases > Draft a new release, con tag vX.Y.Z su main.
+# Qui si aggiungono i file già compilati e provati da Build per lo stesso commit.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  file:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Firma e aggiungi i file
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: tools/pubblica.sh

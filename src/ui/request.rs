@@ -313,14 +313,12 @@ impl App {
     fn open_created(&mut self, c: Box<Created>) {
         let Some(cert) = c.cert else { return };
         let file = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let id = info::fingerprint(&cert);
-        self.ws.add(&file(&c.path), vec![Found { object: Object::Cert(cert), alias: None }]);
+        self.add(&file(&c.path), vec![Found { object: Object::Cert(cert), alias: None }]);
         if let Some(p) = &c.key_path {
-            self.ws.add(&file(p), vec![Found { object: Object::Key(c.key), alias: None }]);
+            self.add(&file(p), vec![Found { object: Object::Key(c.key), alias: None }]);
         }
         self.request = Default::default();
         self.refresh();
-        self.identity = self.report.identities.iter().position(|i| info::fingerprint(&i.cert) == id).unwrap_or(0);
         self.tab = Tab::Export;
     }
 

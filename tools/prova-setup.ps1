@@ -1,5 +1,5 @@
 ﻿# Prova dell'installer: installa, avvia l'app installata, disinstalla e controlla che non resti nulla.
-param([string]$Setup = "target\release\certo-setup.exe")
+param([string]$Setup = "target\release\Certo-Windows-Installer.exe")
 $ErrorActionPreference = "Stop"
 $app = "$env:LOCALAPPDATA\Programs\Certo"
 $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Certo.lnk"

@@ -93,7 +93,9 @@ pub struct Identity {
     pub cert: X509,
     pub title: String,
     pub key: Option<Fp>,
-    pub csrs: Vec<Fp>,
+    /// Gli elementi caricati che vanno insieme: prima il certificato, poi chiave,
+    /// richiesta, catena e CRL. Uno stesso intermedio può servire a più certificati.
+    pub members: Vec<Fp>,
     pub chain: Vec<Link>,
     pub trust: Trust,
     pub findings: Vec<Finding>,
@@ -105,11 +107,30 @@ impl Identity {
     }
 }
 
+/// Elementi che non vanno con nessun certificato, ad esempio una chiave e la sua CSR.
+pub struct Loose {
+    pub members: Vec<Fp>,
+    pub findings: Vec<Finding>,
+}
+
+impl Loose {
+    pub fn level(&self) -> Level {
+        self.findings.iter().map(|f| f.level).max().unwrap_or(Level::Ok)
+    }
+}
+
 #[derive(Default)]
 pub struct Report {
     pub identities: Vec<Identity>,
-    /// Osservazioni su oggetti che non c'entrano con nessun certificato.
-    pub loose: Vec<Finding>,
+    pub loose: Vec<Loose>,
+}
+
+impl Report {
+    /// I gruppi: prima i certificati, poi ciò che resta da abbinare.
+    pub fn groups(&self) -> impl Iterator<Item = (&[Fp], Level)> {
+        let certs = self.identities.iter().map(|i| (&i.members[..], i.level()));
+        certs.chain(self.loose.iter().map(|l| (&l.members[..], l.level())))
+    }
 }
 
 #[derive(Default)]
@@ -169,7 +190,7 @@ impl Workspace {
         }
         // Prima i certificati veri e propri, poi eventuali CA caricate da sole.
         report.identities.sort_by_key(|i| (i.key.is_none(), info::is_ca(&i.cert)));
-        self.loose(&certs, &mut report);
+        report.loose = self.loose(&report.identities);
         report
     }
 
@@ -190,20 +211,18 @@ impl Workspace {
                 revocation: self.revocation(cert, issuer),
             });
         }
-        let csrs = match leaf.public_key() {
-            Ok(k) => self
-                .items
-                .iter()
-                .filter(|i| matches!(&i.object, Object::Csr(r) if r.public_key().is_ok_and(|p| p.public_eq(&k))))
-                .map(|i| i.id)
-                .collect(),
-            Err(_) => vec![],
-        };
+        let mut members = vec![Object::Cert(leaf.clone()).id()];
+        if let Ok(k) = leaf.public_key() {
+            members.extend(self.with_key(&k));
+        }
+        members.extend(chain.iter().skip(1).filter(|l| l.origin == Origin::File).map(|l| Object::Cert(l.cert.clone()).id()));
+        let issued = |crl: &X509Crl| chain.iter().any(|l| info::same_name(l.cert.issuer_name(), crl.issuer_name()));
+        members.extend(self.items.iter().filter(|i| matches!(&i.object, Object::Crl(c) if issued(c))).map(|i| i.id));
         let mut id = Identity {
             title: info::cert_title(leaf),
             cert: leaf.clone(),
             key: self.key_for_cert(leaf),
-            csrs,
+            members,
             chain,
             trust: status,
             findings: vec![],
@@ -211,6 +230,22 @@ impl Workspace {
         id.findings = self.findings(&id, trust);
         id.findings.sort_by_key(|f| std::cmp::Reverse(f.level));
         id
+    }
+
+    /// Chiave privata, chiave pubblica e richieste con questa chiave, in quest'ordine.
+    fn with_key<T: HasPublic>(&self, k: &PKeyRef<T>) -> Vec<Fp> {
+        let mut found: Vec<(u8, Fp)> = self
+            .items
+            .iter()
+            .filter_map(|i| match &i.object {
+                Object::Key(o) if o.public_eq(k) => Some((0, i.id)),
+                Object::PublicKey(o) if o.public_eq(k) => Some((1, i.id)),
+                Object::Csr(r) if r.public_key().is_ok_and(|o| o.public_eq(k)) => Some((2, i.id)),
+                _ => None,
+            })
+            .collect();
+        found.sort_by_key(|f| f.0);
+        found.into_iter().map(|f| f.1).collect()
     }
 
     fn candidates<'a>(&'a self, trust: &'a TrustStore) -> impl Iterator<Item = (&'a X509, Origin)> {
@@ -326,8 +361,9 @@ impl Workspace {
             ));
             return;
         }
-        let keys = self.items.iter().filter(|i| matches!(i.object, Object::Key(_))).count();
-        if keys > 0 && !ca {
+        // Le chiavi degli altri certificati non c'entrano: conta solo quella rimasta da sola.
+        let spare = self.items.iter().any(|i| matches!(&i.object, Object::Key(k) if !self.certs().any(|c| key_matches(k, c))));
+        if spare && !ca {
             out.push(Finding::new(
                 Level::Error,
                 t!("La chiave privata non corrisponde", "The private key does not match"),
@@ -348,53 +384,67 @@ impl Workspace {
         }
     }
 
-    fn loose(&self, certs: &[&X509], report: &mut Report) {
-        let matches_cert = |k: &dyn Fn(&X509) -> bool| certs.iter().any(|c| k(c));
-        for i in &self.items {
-            match &i.object {
-                Object::Key(k) if !matches_cert(&|c| key_matches(k, c)) => {
-                    let csr = self.items.iter().any(
-                        |o| matches!(&o.object, Object::Csr(r) if r.public_key().is_ok_and(|p| p.public_eq(k))),
-                    );
-                    let src = &i.source;
-                    report.loose.push(if csr {
-                        Finding::new(
-                            Level::Ok,
-                            t!("Chiave e richiesta (CSR) corrispondono", "Key and request (CSR) match"),
-                            t!("«{src}»: in attesa del certificato firmato dalla CA.", "“{src}”: waiting for the certificate signed by the CA."),
-                        )
-                    } else {
-                        Finding::new(
-                            Level::Warning,
-                            t!("Chiave senza certificato", "Key without a certificate"),
-                            t!("«{src}» non corrisponde a nessun certificato caricato. Aggiungi quello giusto, oppure togli la chiave dall'elenco.", "“{src}” does not match any loaded certificate. Add the right one, or remove the key from the list."),
-                        )
-                    });
-                }
-                Object::Csr(r) => {
-                    let src = &i.source;
-                    if !r.public_key().is_ok_and(|k| r.verify(&k).unwrap_or(false)) {
-                        report.loose.push(Finding::new(
-                            Level::Warning,
-                            t!("Firma della richiesta non verificata", "Request signature not verified"),
-                            t!("La CSR «{src}» è danneggiata o usa un algoritmo non gestito. Non inviarla alla CA: creane una nuova.", "CSR “{src}” is damaged or uses an unsupported algorithm. Do not send it to the CA: create a new one."),
-                        ));
-                    }
-                }
-                Object::Crl(crl) => {
-                    let used = report.identities.iter().flat_map(|x| &x.chain).any(|l| info::same_name(l.cert.issuer_name(), crl.issuer_name()));
-                    if !used && !certs.is_empty() {
-                        let who = info::short_name(crl.issuer_name());
-                        report.loose.push(Finding::new(
-                            Level::Info,
-                            t!("CRL non pertinente", "Unrelated CRL"),
-                            t!("L'elenco di revoche è di «{who}», che non ha emesso i certificati caricati.", "The revocation list is from “{who}”, which did not issue the loaded certificates."),
-                        ));
-                    }
-                }
-                _ => {}
+    fn loose(&self, identities: &[Identity]) -> Vec<Loose> {
+        let mut seen: Vec<Fp> = identities.iter().flat_map(|i| i.members.iter().copied()).collect();
+        let mut out = Vec::new();
+        // Prima le chiavi: raccolgono la loro richiesta e la chiave pubblica.
+        let (keys, others): (Vec<&Item>, Vec<&Item>) = self.items.iter().partition(|i| matches!(i.object, Object::Key(_)));
+        for i in keys.into_iter().chain(others) {
+            if seen.contains(&i.id) {
+                continue;
             }
+            let members = match &i.object {
+                Object::Key(k) => self.with_key(k),
+                _ => vec![i.id],
+            };
+            seen.extend(&members);
+            let damaged = self.items.iter().any(|o| {
+                members.contains(&o.id) && matches!(&o.object, Object::Csr(r) if !r.public_key().is_ok_and(|k| r.verify(&k).unwrap_or(false)))
+            });
+            let csr = self.items.iter().any(|o| members.contains(&o.id) && matches!(o.object, Object::Csr(_)));
+            let finding = match &i.object {
+                _ if damaged => Finding::new(
+                    Level::Warning,
+                    t!("Firma della richiesta non verificata", "Request signature not verified"),
+                    t!("La richiesta (CSR) è danneggiata o usa un algoritmo non gestito. Non inviarla alla CA: creane una nuova.", "The request (CSR) is damaged or uses an unsupported algorithm. Do not send it to the CA: create a new one."),
+                ),
+                Object::Key(_) if csr => Finding::new(
+                    Level::Ok,
+                    t!("Chiave e richiesta (CSR) corrispondono", "Key and request (CSR) match"),
+                    t!("In attesa del certificato firmato dalla CA: quando arriva, aggiungilo qui.", "Waiting for the certificate signed by the CA: add it here when it arrives."),
+                ),
+                Object::Key(_) => Finding::new(
+                    Level::Warning,
+                    t!("Chiave senza certificato", "Key without a certificate"),
+                    t!("Non corrisponde a nessun certificato caricato. Aggiungi quello giusto, oppure togli la chiave dall'elenco.", "It does not match any loaded certificate. Add the right one, or remove the key from the list."),
+                ),
+                Object::Csr(_) => Finding::new(
+                    Level::Info,
+                    t!("Richiesta senza chiave", "Request without its key"),
+                    t!("La richiesta è integra e puoi inviarla alla CA. Aggiungi la sua chiave privata per verificare che corrisponda.", "The request is intact and can be sent to the CA. Add its private key to check that it matches."),
+                ),
+                Object::PublicKey(_) => Finding::new(
+                    Level::Info,
+                    t!("Chiave pubblica non abbinata", "Unmatched public key"),
+                    t!("Non corrisponde a nessun certificato e a nessuna chiave privata caricati.", "It does not match any loaded certificate or private key."),
+                ),
+                Object::Crl(crl) => {
+                    let who = info::short_name(crl.issuer_name());
+                    Finding::new(
+                        Level::Info,
+                        t!("CRL non pertinente", "Unrelated CRL"),
+                        t!("L'elenco di revoche è di «{who}», che non ha emesso i certificati caricati.", "The revocation list is from “{who}”, which did not issue the loaded certificates."),
+                    )
+                }
+                Object::Cert(_) => Finding::new(
+                    Level::Info,
+                    t!("Certificato non utilizzato", "Certificate not used"),
+                    t!("La catena è già completa senza questo certificato: puoi toglierlo dall'elenco.", "The chain is already complete without this certificate: you can remove it from the list."),
+                ),
+            };
+            out.push(Loose { members, findings: vec![finding] });
         }
+        out
     }
 }
 

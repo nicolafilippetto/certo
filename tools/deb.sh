@@ -42,4 +42,4 @@ Description: check, merge, split and convert X.509 certificates
  post-quantum algorithms. Private keys never leave the computer.
 EOF
 mkdir -p "$out"
-dpkg-deb --root-owner-group -Zxz --build "$t" "$out/certo_${version}_amd64.deb"
+dpkg-deb --root-owner-group -Zxz --build "$t" "$out/Certo-Debian-Ubuntu-Installer.deb"

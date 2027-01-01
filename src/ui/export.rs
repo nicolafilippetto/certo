@@ -2,7 +2,7 @@
 
 use super::{App, Tab};
 use super::theme::*;
-use certo::analyze::{Fp, Level};
+use certo::analyze::Level;
 use certo::export::{self, Input, OutFile, Preset};
 use certo::info;
 use certo::load::Object;
@@ -16,7 +16,6 @@ pub struct State {
     preset: Preset,
     /// Per una chiave senza certificato.
     format: KeyFormat,
-    lone: Option<Fp>,
     include_root: bool,
     traditional: bool,
     password: Zeroizing<String>,
@@ -32,7 +31,6 @@ impl Default for State {
         State {
             preset: Preset::Pfx,
             format: KeyFormat::default(),
-            lone: None,
             include_root: false,
             traditional: false,
             password: Default::default(),
@@ -87,8 +85,7 @@ fn write_all(dir: &std::path::Path, files: &[OutFile]) -> Result<(), String> {
 
 impl App {
     pub(super) fn export_tab(&mut self, ui: &mut Ui) {
-        self.identity_picker(ui);
-        let Some(id) = self.report.identities.get(self.identity) else {
+        let Some(id) = self.report.identities.get(self.group) else {
             self.export_lone_key(ui);
             return;
         };
@@ -169,19 +166,17 @@ impl App {
 
     /// Solo una chiave (con o senza CSR): si può convertire o usare per una nuova richiesta.
     fn export_lone_key(&mut self, ui: &mut Ui) {
-        let mut keys = self.ws.items.iter().filter_map(|i| match &i.object {
-            Object::Key(k) => Some((i, k)),
+        let members = self.members();
+        let found = self.ws.items.iter().find_map(|i| match &i.object {
+            Object::Key(k) if members.contains(&i.id) => Some((i, k)),
             _ => None,
         });
-        // Con più chiavi vale quella scelta nell'elenco.
-        let found = keys.clone().find(|(i, _)| Some(i.id) == self.selected).or_else(|| keys.next());
         let Some((item, key)) = found else {
-            card(ui, |ui| ui.label(t!("Aggiungi un certificato o una chiave per esportarli.", "Add a certificate or a key to export them.")));
+            card(ui, |ui| ui.label(t!("Qui non c'è una chiave da esportare. Per copiare o salvare questo elemento usa la scheda «Dettagli».", "There is no key to export here. Use the “Details” tab to copy or save this item.")));
             return;
         };
         let st = &mut self.export;
-        let mut changed = st.files.is_none() || st.lone != Some(item.id);
-        st.lone = Some(item.id);
+        let mut changed = st.files.is_none();
         let mut save = false;
         let mut request = false;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
