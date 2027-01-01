@@ -34,7 +34,7 @@ fn dalla_richiesta_al_certificato() {
     let ck = ec();
     let ca = Spec::new("CA", &ck, None, true).into_ca();
     for kind in KeyKind::ALL {
-        let c = create(&form(kind), Output::Request, None, "password di prova", &d).unwrap();
+        let c = create(&form(kind), Output::Request, None, password(), &d).unwrap();
         let key_file = std::fs::read(c.key_path.as_ref().unwrap()).unwrap();
         assert!(key_file.starts_with(b"-----BEGIN ENCRYPTED PRIVATE KEY"));
         let csr = load(&std::fs::read(&c.path).unwrap(), None).unwrap();
@@ -46,7 +46,7 @@ fn dalla_richiesta_al_certificato() {
 
         // La CA firma e il certificato si abbina alla chiave salvata.
         assert!(load(&key_file, Some("sbagliata")).unwrap().locked);
-        let mut k = load(&key_file, Some("password di prova")).unwrap().objects;
+        let mut k = load(&key_file, Some(password())).unwrap().objects;
         let Object::Key(key) = &k[0].object else { panic!() };
         let cert = Spec::new("www.esempio.it", key, Some(&ca), false).build();
         assert_eq!(key_fingerprint(&info::cert_spki(&cert)), c.fingerprint);
@@ -85,18 +85,18 @@ fn nomi() {
 fn dati_non_validi_e_nomi_lunghi() {
     let d = dir("errori");
     let mut f = form(KeyKind::EcP384);
-    assert!(create(&f, Output::Request, None, "corta", &d).is_err());
+    assert!(create(&f, Output::Request, None, &password()[..5], &d).is_err());
     f.country = "Italia".into();
-    assert!(create(&f, Output::Request, None, "password di prova", &d).is_err());
-    assert!(create(&Form::default(), Output::Request, None, "password di prova", &d).is_err());
+    assert!(create(&f, Output::Request, None, password(), &d).is_err());
+    assert!(create(&Form::default(), Output::Request, None, password(), &d).is_err());
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
     // Oltre 64 caratteri il CN non è ammesso: il nome resta nei SAN.
     let long = format!("{}.{}.esempio.it", "a".repeat(40), "b".repeat(40));
     let f = Form { name: long.clone(), kind: KeyKind::EcP384, ..Default::default() };
-    let c = create(&f, Output::Request, None, "password di prova", &d).unwrap();
+    let c = create(&f, Output::Request, None, password(), &d).unwrap();
     let Object::Csr(r) = &load(c.pem.as_bytes(), None).unwrap().objects[0].object else { panic!() };
     assert_eq!(info::csr_sans(r), [long]);
-    assert!(create(&f, Output::Request, None, "password di prova", &d.join("inesistente")).is_err());
+    assert!(create(&f, Output::Request, None, password(), &d.join("inesistente")).is_err());
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -113,7 +113,7 @@ fn rinnovo_con_gli_stessi_dati() {
 fn autofirmati() {
     let d = dir("auto");
     for kind in KeyKind::ALL {
-        let c = create(&form(kind), Output::SelfSigned { days: 365 }, None, "password di prova", &d).unwrap();
+        let c = create(&form(kind), Output::SelfSigned { days: 365 }, None, password(), &d).unwrap();
         let Object::Cert(x) = &load(&std::fs::read(&c.path).unwrap(), None).unwrap().objects[0].object else { panic!() };
         assert!(x.verify(&c.key).unwrap(), "{kind:?}");
         assert_eq!(info::sans(x.subject_alt_names()), NAMES);
@@ -134,17 +134,17 @@ fn autofirmati() {
 fn con_una_chiave_gia_esistente() {
     let d = dir("esistente");
     for key in [rsa(2048), ec()] {
-        let c = create(&form(KeyKind::default()), Output::Request, Some(key.clone()), "", &d).unwrap();
+        let c = create(&form(KeyKind::default()), Output::Request, Some(key.clone()), password(), &d).unwrap();
         assert!(c.key_path.is_none());
         let Object::Csr(r) = &load(c.pem.as_bytes(), None).unwrap().objects[0].object else { panic!() };
         assert!(r.verify(&key).unwrap());
     }
     // Solo le due CSR: la chiave non viene riscritta.
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
-    let short = create(&form(KeyKind::default()), Output::Request, Some(rsa(1024)), "", &d);
+    let short = create(&form(KeyKind::default()), Output::Request, Some(rsa(1024)), password(), &d);
     assert!(short.err().unwrap().contains("troppo corta"));
     let kem = openssl::pkey::PKey::generate_x25519().unwrap();
-    assert!(create(&form(KeyKind::default()), Output::Request, Some(kem), "", &d).is_err());
+    assert!(create(&form(KeyKind::default()), Output::Request, Some(kem), password(), &d).is_err());
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -153,7 +153,7 @@ fn formati_della_chiave() {
     certo::init();
     for key in [rsa(2048), ec()] {
         for f in KeyFormat::ALL {
-            for pass in ["", "segreta"] {
+            for pass in [Default::default(), password()] {
                 let out = convert_key(&key, f, pass, "www.esempio.it").unwrap();
                 if f == KeyFormat::Public {
                     assert!(!out.secret && out.bytes.starts_with(b"-----BEGIN PUBLIC KEY"));
@@ -175,7 +175,7 @@ fn formati_della_chiave() {
 #[ignore]
 fn letti_da_openssl_esterno() {
     let d = dir("cli");
-    let c = create(&form(KeyKind::Rsa2048), Output::Request, None, "password di prova", &d).unwrap();
+    let c = create(&form(KeyKind::Rsa2048), Output::Request, None, password(), &d).unwrap();
     let run = |args: &[&str]| {
         let o = std::process::Command::new("openssl").args(args).output().unwrap();
         (o.status.success(), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned())
@@ -183,7 +183,7 @@ fn letti_da_openssl_esterno() {
     let (csr, key) = (c.path.to_str().unwrap(), c.key_path.as_ref().unwrap().to_str().unwrap());
     let (ok, text) = run(&["req", "-in", csr, "-verify", "-noout", "-text"]);
     assert!(ok && text.contains("verify OK") && text.contains("DNS:mail.esempio.it, IP Address:192.168.1.10"), "{text}");
-    let (ok, text) = run(&["pkey", "-in", key, "-passin", "pass:password di prova", "-noout", "-check"]);
+    let (ok, text) = run(&["pkey", "-in", key, "-passin", &format!("pass:{}", password()), "-noout", "-check"]);
     assert!(ok && text.contains("valid"), "{text}");
     let (_, text) = run(&["asn1parse", "-in", key]);
     assert!(text.contains(":0927C0") && text.contains("aes-256-cbc"), "{text}");

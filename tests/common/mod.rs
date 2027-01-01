@@ -18,6 +18,16 @@ pub struct Ca {
     pub key: PKey<Private>,
 }
 
+/// Password casuale, uguale per tutta l'esecuzione: nessuna password scritta nel codice.
+pub fn password() -> &'static str {
+    static P: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        let mut b = [0; 12];
+        openssl::rand::rand_bytes(&mut b).unwrap();
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    })
+}
+
 pub fn rsa(bits: u32) -> PKey<Private> {
     PKey::from_rsa(Rsa::generate(bits).unwrap()).unwrap()
 }

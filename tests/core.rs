@@ -167,9 +167,10 @@ fn post_quantum_dalla_a_alla_z() {
 
         for preset in [Preset::Pfx, Preset::PfxLegacy] {
             let issuers = [inter.cert.clone(), root.cert.clone()];
-            let i = Input { name: "pq", cert: &leaf, issuers: &issuers, key: Some(&k), include_root: true, password: "pässw0rd", traditional_key: false };
+            let accented = format!("è{}", password());
+            let i = Input { name: "pq", cert: &leaf, issuers: &issuers, key: Some(&k), include_root: true, password: &accented, traditional_key: false };
             let f = export::build(preset, &i).unwrap();
-            let back = load(&f[0].bytes, Some("pässw0rd")).unwrap();
+            let back = load(&f[0].bytes, Some(&accented)).unwrap();
             assert_eq!(back.objects.len(), 4, "{alg} {preset:?}");
         }
     }
@@ -236,11 +237,11 @@ fn chiavi_cifrate_chiedono_la_password() {
     setup();
     for k in [rsa(2048), ec()] {
         for traditional in [false, true] {
-            let enc = export::key_pem(&k, "segreta", traditional).unwrap();
+            let enc = export::key_pem(&k, password(), traditional).unwrap();
             let first = load(&enc, None).unwrap();
             assert!(first.locked && first.objects.is_empty());
             assert!(load(&enc, Some("sbagliata")).unwrap().locked);
-            let l = load(&enc, Some("segreta")).unwrap();
+            let l = load(&enc, Some(password())).unwrap();
             assert!(!l.locked && matches!(l.objects[0].object, Object::Key(_)));
         }
     }
@@ -255,7 +256,7 @@ fn esportazioni() {
     let issuers = [inter.cert.clone(), root.cert.clone()];
     for preset in Preset::ALL {
         for include_root in [false, true] {
-            for password in ["", "abc123"] {
+            for password in [Default::default(), password()] {
                 let i = Input { name: "*.exp.it", cert: &c, issuers: &issuers, key: Some(&k), include_root, password, traditional_key: false };
                 if preset.is_pfx() && password.is_empty() {
                     assert!(export::build(preset, &i).is_err());
@@ -275,7 +276,7 @@ fn esportazioni() {
                 assert_eq!(w.items.len() - certs, preset.writes_key() as usize, "{preset:?}");
             }
         }
-        let i = Input { name: "x", cert: &c, issuers: &issuers, key: None, include_root: false, password: "abc", traditional_key: false };
+        let i = Input { name: "x", cert: &c, issuers: &issuers, key: None, include_root: false, password: password(), traditional_key: false };
         assert_eq!(export::build(preset, &i).is_err(), preset.needs_key());
     }
 }
@@ -307,7 +308,7 @@ fn file_corrotti() {
     let (root, inter) = chain_with(ec(), ec());
     let k = ec();
     let c = Spec::new("fuzz.it", &k, Some(&inter), false).build();
-    let i = Input { name: "f", cert: &c, issuers: &[inter.cert.clone(), root.cert.clone()], key: Some(&k), include_root: true, password: "x", traditional_key: false };
+    let i = Input { name: "f", cert: &c, issuers: &[inter.cert.clone(), root.cert.clone()], key: Some(&k), include_root: true, password: password(), traditional_key: false };
     let mut seeds = vec![c.to_der().unwrap(), pem(&c), key_pem(&k), crl(&inter, &[&c], 7).to_der().unwrap(), csr("x.it", &k).to_der().unwrap()];
     seeds.extend([Preset::Pfx, Preset::P7b].map(|p| export::build(p, &i).unwrap().remove(0).bytes));
     let mut state = 0x9E37_79B9_7F4A_7C15u64;

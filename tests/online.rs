@@ -173,10 +173,10 @@ fn pfx_letti_da_openssl_esterno() {
     let c = Spec::new("pfx.it", &k2, Some(&ca), false).build();
     let issuers = [ca.cert.clone()];
     for (preset, cipher, legacy) in [(Preset::Pfx, "AES-256-CBC", false), (Preset::PfxLegacy, "pbeWithSHA1And3-KeyTripleDES-CBC", true)] {
-        let i = Input { name: "pfx.it", cert: &c, issuers: &issuers, key: Some(&k2), include_root: true, password: "prova", traditional_key: false };
+        let i = Input { name: "pfx.it", cert: &c, issuers: &issuers, key: Some(&k2), include_root: true, password: password(), traditional_key: false };
         let path = std::env::temp_dir().join(format!("certo-{}-{legacy}.pfx", std::process::id()));
         std::fs::write(&path, &build(preset, &i).unwrap()[0].bytes).unwrap();
-        let out = std::process::Command::new("openssl").args(["pkcs12", "-info", "-nodes", "-passin", "pass:prova", "-in"]).arg(&path).output().unwrap();
+        let out = std::process::Command::new("openssl").args(["pkcs12", "-info", "-nodes", "-passin", &format!("pass:{}", password()), "-in"]).arg(&path).output().unwrap();
         std::fs::remove_file(&path).unwrap();
         let text = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
         assert!(out.status.success(), "{text}");
